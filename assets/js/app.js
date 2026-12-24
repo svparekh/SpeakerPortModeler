@@ -667,7 +667,7 @@
     const axes = size.map((L, k) => {
       const cuts = [0]; for (const x of boxes.flatMap(b => b.hi[k] - b.lo[k] < target / 2 ? [(b.lo[k] + b.hi[k]) / 2] : [b.lo[k], b.hi[k]]).sort((a, b) => a - b))
         if (x - cuts[cuts.length - 1] >= target / 2 && L - x >= target / 2) cuts.push(x);
-      const edge = [0]; [...cuts.slice(1), L].forEach((to, i) => { const from = cuts[i], n = Math.max(1, Math.round((to - from) / target)); for (let j = 1; j <= n; j++) edge.push(from + (to - from) * j / n); });
+      const edge = [0];[...cuts.slice(1), L].forEach((to, i) => { const from = cuts[i], n = Math.max(1, Math.round((to - from) / target)); for (let j = 1; j <= n; j++) edge.push(from + (to - from) * j / n); });
       const d = edge.slice(1).map((x, i) => x - edge[i]), center = d.map((x, i) => edge[i] + x / 2);
       return { edge, d, center, n: d.length, nearest: x => edge.reduce((best, e, i) => Math.abs(e - x) < Math.abs(edge[best] - x) ? i : best, 0) };
     });
@@ -2008,7 +2008,7 @@
   }
   /* Sound view: the wave equation solved in time on the room grid, driven by the calculated cone and port displacement.
      The surfaces absorb by a real admittance, constant over frequency. Pressures are in Pa. */
-  const soundDefaults = { slow: 100, frequency: null, signal: 'Tone', view: 'Pressure', height: 1000, upright: false };
+  const soundDefaults = { slow: 100, frequency: null, signal: 'Tone', view: 'Pressure', height: 700, upright: false };
   const soundColors = { Pressure: ['#2f6fed', '#8fb4e8', '#e9edef', '#f0a27a', '#d9402b'], Loudness: flowColors }, soundRange = 30;
   const sound = { ...soundDefaults, on: false, running: false, paused: false, tuning: NaN, key: '', grid: null, sources: [], time: 0, phase: 0, swell: 0, lag: 0, last: 0, box: [0, 0], moved: [[0, 0], [0, 0]], count: 0, scale: 0, loudest: 0, panel: null };
   const soundShell = new THREE.Group(), soundInner = new THREE.Group(); soundShell.add(soundInner); scene.add(soundShell);
@@ -2068,7 +2068,7 @@
     };
     const swept = cones.map(s => peakFlow([s], 1) / (2 * Math.PI)), total = swept.reduce((a, b) => a + b, 0);
     sound.sources = [...cones.map((s, i) => ({ part: 0, volume: swept[i], cell: cell({ x: s.x, y: s.h, z: -step }) })),
-      ...state.ports.map((p, i) => ({ part: 1, volume: total * m.ports[i].conductance / m.conductance, cell: cell({ x: p.x, y: p.h, z: state.box.d + p.shift + Math.min(step, mouthGap(p) / 2) }) }))];
+    ...state.ports.map((p, i) => ({ part: 1, volume: total * m.ports[i].conductance / m.conductance, cell: cell({ x: p.x, y: p.h, z: state.box.d + p.shift + Math.min(step, mouthGap(p) / 2) }) }))];
     if (sound.sources.some(s => s.cell < 0) || !g.stiffest) { panel.body.hidden = true; panel.warning.hidden = false; panel.warning.textContent = 'No sound. There is too little open air around the cabinet.'; return; }
     const drive = JSON.stringify([m.fb, sound.sources]); if (drive !== sound.drive) { sound.drive = drive; clearSound(); }
     sound.tuning = m.fb; sound.running = true;
@@ -2165,7 +2165,7 @@
       return () => buttons.forEach((b, i) => { const on = sound[key] === values[i]; b.className = on ? 'active' : ''; b.setAttribute('aria-pressed', String(on)); });
     };
     const upright = node('label', 'check flow-row'), box = node('input'); box.type = 'checkbox'; box.onchange = () => { sound.upright = box.checked; applySound(); }; upright.append(box, node('span', '', 'Upright slice through the speaker'));
-    p.controls.push(pick('View', 'view', ['Pressure', 'Loudness'], applySound), 
+    p.controls.push(pick('View', 'view', ['Pressure', 'Loudness'], applySound),
       // A pulse at a bass tuning is longer than the room, so pulses start at a higher frequency that shows the wavefront.
       pick('Signal', 'signal', ['Tone', 'Pulse'], () => { sound.frequency = sound.signal === 'Pulse' ? Math.min(150, sound.highest) : null; restart(); }), playbackControl(p, sound),
       p.control('Frequency', () => [Math.min(20, Math.floor(sound.tuning)), sound.highest], soundFrequency, () => fmt(soundFrequency(), sound.frequency === null ? 1 : 0) + ' Hz' + ((sound.frequency ?? sound.tuning) > sound.highest ? ' (highest here)' : sound.frequency === null ? ' (tuning)' : ''), v => { sound.frequency = Math.abs(v - sound.tuning) <= .5 ? null : v; clearSound(); }), // the old tone would take long to fade in slow motion
