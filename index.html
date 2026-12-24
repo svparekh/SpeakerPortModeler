@@ -19,9 +19,14 @@
 
 <body>
   <noscript>You need to enable JavaScript to run this app.</noscript>
+  <header class="topbar">
+    <h1>Speaker Port Calculator</h1>
+    <div id="headline" class="headline"></div>
+    <div id="files" class="buttons"></div>
+  </header>
   <main class="app">
     <aside class="panel">
-      <h1>Inputs</h1>
+      <h2>Inputs</h2>
       <details open>
         <summary>Port Length Calculator</summary>
         <div class="section" id="length"></div>
@@ -39,7 +44,7 @@
         <div class="section" id="position"></div>
       </details>
       <details>
-        <summary>Port Geometry</summary>
+        <summary>Ports</summary>
         <div class="section" id="geometry"></div>
       </details>
       <details>
@@ -50,9 +55,15 @@
         <summary>Additional Areas</summary>
         <div class="section" id="areas"></div>
       </details>
+      <details>
+        <summary>Room</summary>
+        <div class="section" id="room"></div>
+      </details>
     </aside>
     <section class="stage"><canvas id="c" aria-label="Interactive enclosure model"></canvas>
+      <div id="gapLabels" class="gap-labels"></div>
       <div id="views" class="views buttons"></div>
+      <p id="message" class="message" role="status"></p>
       <p class="hint note" id="hint">Drag to orbit · right-drag to pan · scroll to zoom · arrows nudge selection</p>
     </section>
     <aside class="panel">
@@ -68,6 +79,10 @@
       <details open>
         <summary>Air velocity</summary>
         <div class="section" id="velocity"></div>
+      </details>
+      <details open id="roomResults" hidden>
+        <summary>Room</summary>
+        <div class="section" id="roomOut"></div>
       </details>
     </aside>
   </main>
