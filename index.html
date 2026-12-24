@@ -4,8 +4,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Speaker Port Calculator, Visualizer, and Modeler</title>
-  <meta name="description" content="Website to calculate, visualize, and model speaker ports" />
+  <title>Speaker Port Modeler: ports, enclosures and response</title>
+  <meta name="description" content="Model speaker ports and enclosures in 3D and simulate their low-frequency response" />
   <link rel="apple-touch-icon" sizes="180x180" href="assets/icons/apple-touch-icon.png">
   <link rel="icon" type="image/png" sizes="32x32" href="assets/icons/favicon-32x32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="assets/icons/favicon-16x16.png">
@@ -14,17 +14,24 @@
   <!-- <link rel="mask-icon" href="safari-pinned-tab.svg" color="#5bbad5"> -->
   <link rel="stylesheet"
     href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+  <script>
+    // Apply a saved theme before the first paint. Without one, the page follows the system.
+    const savedTheme = localStorage.getItem('theme');
+    if (savedTheme) document.documentElement.dataset.theme = savedTheme;
+  </script>
   <link rel="stylesheet" href="assets/css/styles.css">
 </head>
 
 <body>
   <noscript>You need to enable JavaScript to run this app.</noscript>
   <header class="topbar">
-    <h1>Speaker Port Calculator</h1>
+    <h1>Speaker Port Modeler</h1>
+    <nav id="workspaces" class="buttons" aria-label="Workspace"></nav>
     <div id="headline" class="headline"></div>
+    <div id="theme" class="buttons" role="group" aria-label="Color theme"></div>
     <div id="files" class="buttons"></div>
   </header>
-  <main class="app">
+  <main class="app" id="workGeometry">
     <aside class="panel">
       <h2>Inputs</h2>
       <details open>
@@ -64,7 +71,11 @@
       <div id="gapLabels" class="gap-labels"></div>
       <div id="views" class="views buttons"></div>
       <p id="message" class="message" role="status"></p>
-      <p class="hint note" id="hint">Drag to orbit · right-drag to pan · scroll to zoom · arrows nudge selection</p>
+      <div class="stage-foot">
+        <div id="flowLegend" class="flow-legend" hidden></div>
+        <div id="soundLegend" class="flow-legend" hidden></div>
+        <p class="hint note" id="hint">Drag to orbit · right-drag to pan · scroll to zoom · arrows nudge selection</p>
+      </div>
     </section>
     <aside class="panel">
       <h2>Calculations</h2>
@@ -86,9 +97,70 @@
       </details>
     </aside>
   </main>
+  <main class="app" id="workResponse" hidden>
+    <aside class="panel">
+      <div class="panel-head">
+        <h2>Inputs</h2>
+        <div id="simMode" class="buttons" role="group" aria-label="Level of detail"></div>
+      </div>
+      <details open>
+        <summary>Driver</summary>
+        <div class="section" id="simDriver"></div>
+        <div class="section" id="simFit" hidden></div>
+      </details>
+      <details open>
+        <summary>Enclosure</summary>
+        <div class="section" id="simBox"></div>
+      </details>
+      <details open>
+        <summary>Drive level</summary>
+        <div class="section" id="simDrive"></div>
+      </details>
+      <details>
+        <summary>Air</summary>
+        <div class="section" id="simAir"></div>
+      </details>
+      <details>
+        <summary>Cabinet panels</summary>
+        <div class="section" id="simPanel"></div>
+        <div class="section" id="simPanelOut"></div>
+      </details>
+    </aside>
+    <section class="panel sim-stage" aria-label="Response charts">
+      <div id="simEmpty" class="sim-empty">
+        <h2>Simulate the driver in this box</h2>
+        <p>Enter the driver's Thiele/Small values on the left to see its response, excursion, port air speed and impedance in the enclosure you modelled.</p>
+        <p id="simEmptyText" class="note" role="status"></p>
+        <button id="simExample" type="button" class="active">Try an example driver</button>
+      </div>
+      <div id="simReady" hidden>
+        <div id="simCharts" class="sim-charts"></div>
+      </div>
+    </section>
+    <aside class="panel">
+      <h2>Results</h2>
+      <details open>
+        <summary>Predicted performance</summary>
+        <div class="section" id="simResults"></div>
+      </details>
+      <details open>
+        <summary>Model and confidence</summary>
+        <div class="section" id="simModel"></div>
+      </details>
+    </aside>
+  </main>
   <script src="assets/vendor/three/three.min.js"></script>
   <script src="assets/vendor/three/OrbitControls.js"></script>
   <script src="assets/vendor/three/STLLoader.js"></script>
+  <script src="assets/js/physics/units.js"></script>
+  <script src="assets/js/physics/air.js"></script>
+  <script src="assets/js/physics/complex.js"></script>
+  <script src="assets/js/physics/driver.js"></script>
+  <script src="assets/js/physics/impedance.js"></script>
+  <script src="assets/js/physics/port.js"></script>
+  <script src="assets/js/physics/box.js"></script>
+  <script src="assets/js/physics/panel.js"></script>
+  <script src="assets/js/simulation.js"></script>
   <script src="assets/js/app.js"></script>
 </body>
 

@@ -16,6 +16,9 @@
       --ok-bg: #dff1e6;
       --warn-bg: #f7e9cf;
       --bad-bg: #f8dcd9;
+      --series-1: #257de0;
+      --series-2: #f47230;
+      --series-3: #00b894;
       --font: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
       --mono: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
     }
@@ -38,6 +41,9 @@
         --ok-bg: #16301f;
         --warn-bg: #35280f;
         --bad-bg: #3a1a17;
+        --series-1: #338ced;
+        --series-2: #e76624;
+        --series-3: #00a888;
         color-scheme: dark
       }
     }
@@ -59,6 +65,9 @@
       --ok-bg: #16301f;
       --warn-bg: #35280f;
       --bad-bg: #3a1a17;
+      --series-1: #338ced;
+      --series-2: #e76624;
+      --series-3: #00a888;
       color-scheme: dark
     }
 
@@ -459,21 +468,118 @@
     }
 
     .views {
+      align-items: center;
       position: absolute;
       top: 12px;
       left: 12px;
       right: 12px
     }
 
-    .hint {
+    .stage-foot {
       position: absolute;
       bottom: 12px;
       left: 12px;
       max-width: calc(100% - 24px);
+      max-height: calc(100% - 116px);
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 10px;
+      pointer-events: none
+    }
+
+    .hint {
       padding: 3px 9px;
       border-radius: 6px;
+      background: var(--panel)
+    }
+
+    .view-toggle {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      justify-content: center;
+      padding: 9px 16px;
+      border-radius: 10px;
+      font-size: 14px;
+      font-weight: 600
+    }
+
+    .view-toggle.active {
+      box-shadow: 0 2px 14px color-mix(in srgb, var(--accent) 45%, transparent)
+    }
+
+    .view-toggle span {
+      display: flex
+    }
+
+    .view-toggle path {
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 2;
+      stroke-linecap: round
+    }
+
+    #airflow {
+      margin-left: auto
+    }
+
+    .flow-legend {
+      flex: 0 1 auto;
+      min-height: 0;
+      width: 250px;
+      overflow: auto;
+      scrollbar-width: thin;
+      pointer-events: auto;
+      padding: 9px 12px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
       background: var(--panel);
-      pointer-events: none
+      font-variant-numeric: tabular-nums
+    }
+
+    .flow-legend strong {
+      font-size: 12px;
+      font-weight: 600
+    }
+
+    .flow-bar {
+      height: 8px;
+      margin: 5px 0 3px;
+      border-radius: 4px
+    }
+
+    .flow-pick {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px;
+      margin-top: 6px
+    }
+
+    .flow-buttons {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 4px;
+      margin: 8px 0 4px
+    }
+
+    .flow-buttons button:disabled {
+      opacity: .45;
+      cursor: default
+    }
+
+    .flow-row {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      font-size: 12px
+    }
+
+    .flow-row input {
+      grid-column: 1 / -1
+    }
+
+    .flow-legend .scale {
+      margin-bottom: 5px
     }
 
     .gap-labels {
@@ -731,6 +837,122 @@
       white-space: nowrap
     }
 
+    /* Response workspace */
+    .panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-right: 16px
+    }
+
+    .required {
+      margin-left: 6px;
+      color: var(--bad);
+      font: 500 11px var(--font)
+    }
+
+    .sim-stage {
+      padding: 14px
+    }
+
+    .sim-charts {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+      gap: 14px 22px
+    }
+
+    .sim-chart {
+      margin: 0;
+      min-width: 0
+    }
+
+    .sim-chart figcaption {
+      display: flex;
+      align-items: baseline;
+      gap: 8px
+    }
+
+    .sim-chart figcaption strong {
+      font-weight: 600
+    }
+
+    .sim-chart figcaption .note:last-child {
+      margin-left: auto;
+      font-variant-numeric: tabular-nums
+    }
+
+    .sim-legend {
+      display: flex;
+      gap: 14px;
+      min-height: 20px;
+      font-size: 12px;
+      font-variant-numeric: tabular-nums
+    }
+
+    .sim-legend i {
+      display: inline-block;
+      width: 14px;
+      height: 2px;
+      margin-right: 6px;
+      vertical-align: middle
+    }
+
+    .sim-legend b {
+      font-weight: 600
+    }
+
+    .sim-legend .s1 {
+      background: var(--series-1)
+    }
+
+    .sim-legend .s2 {
+      background: var(--series-2)
+    }
+
+    .sim-legend .s3 {
+      background: var(--series-3)
+    }
+
+    .plot .series {
+      stroke-width: 2;
+      stroke-linejoin: round
+    }
+
+    .plot .s1 {
+      stroke: var(--series-1)
+    }
+
+    .plot .s2 {
+      stroke: var(--series-2)
+    }
+
+    .plot .s3 {
+      stroke: var(--series-3)
+    }
+
+    .plot .limit {
+      stroke: var(--bad);
+      stroke-dasharray: 5 4
+    }
+
+    .sim-empty {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 12px;
+      max-width: 46ch;
+      margin: 12vh auto 0
+    }
+
+    .sim-empty h2 {
+      padding: 0;
+      font-size: 20px
+    }
+
+    #workResponse td:last-child {
+      white-space: normal
+    }
+
     @media(max-width:1050px) {
       .app {
         grid-template-columns: 270px minmax(250px, 1fr) 290px
@@ -761,10 +983,26 @@
         grid-template-columns: 1fr
       }
 
-      .stage {
-        grid-row: 1;
+      .stage,
+      .sim-stage {
+        grid-row: 1
+      }
+
+      canvas {
         height: 55vh;
         min-height: 300px
+      }
+
+      /* The panels go below the model instead of covering it. */
+      .stage-foot {
+        position: static;
+        max-width: none;
+        max-height: none;
+        padding: 10px 12px 12px
+      }
+
+      .flow-legend {
+        width: 100%
       }
 
       .panel {

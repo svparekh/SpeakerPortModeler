@@ -6,6 +6,9 @@ const path = require('node:path');
 const three = require('../assets/vendor/three/three.min.js');
 
 const script = fs.readFileSync(path.join(__dirname, '..', 'assets', 'js', 'app.js'), 'utf8');
+// The page's other own scripts, in the order the page loads them.
+const modules = [...fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8').matchAll(/<script src="(assets\/js\/.*?)"/g)].map(m => m[1]).filter(f => f !== 'assets/js/app.js')
+  .map(f => ({ f, code: fs.readFileSync(path.join(__dirname, '..', f), 'utf8') }));
 
 
 class Element {
@@ -24,11 +27,13 @@ class Element {
     return { fillRect() { }, beginPath() { }, moveTo() { }, lineTo() { }, stroke() { }, createRadialGradient() { return { addColorStop() { } }; } };
   }
 }
-function makeApp() {
+/* The room and airflow are on when the app opens; tests start with both off unless asOpened is set. */
+function makeApp({ theme, systemDark = true, asOpened = false } = {}) {
   const elements = new Map();
   const document = {
     getElementById(id) { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); },
-    createElement() { return new Element(); }
+    createElement() { return new Element(); },
+    documentElement: { dataset: theme ? { theme } : {} }
   };
   class Renderer {
     constructor() { this.state = { buffers: { stencil: { setMask() { } } } }; }
@@ -43,22 +48,25 @@ function makeApp() {
     PMREMGenerator: class { fromScene() { return { texture: null }; } dispose() { } },
     STLLoader: class { parse() { return new three.BoxGeometry(2, 4, 6).translate(8, 9, 10); } }
   };
-  const listeners = {}, frames = [];
+  const listeners = {}, frames = [], stored = new Map(theme ? [['theme', theme]] : []);
   const context = {
     document, THREE, devicePixelRatio: 1, addEventListener(name, callback) { listeners[name] = callback; },
     ResizeObserver: class { observe() { } },
     requestAnimationFrame(callback) { frames.push(callback); return frames.length; },
     cancelAnimationFrame(id) { frames[id - 1] = null; },
-    matchMedia() { return { matches: true, addEventListener() { } }; }, performance, btoa, atob, setTimeout() { }, clearTimeout() { }
+    localStorage: { getItem(key) { return stored.get(key) ?? null; }, setItem(key, value) { stored.set(key, value); }, removeItem(key) { stored.delete(key); } },
+    matchMedia(query) { return { matches: query.includes('color-scheme') ? systemDark : true, addEventListener() { } }; }, performance, btoa, atob, setTimeout() { }, clearTimeout() { }
   };
   const start = 'rebuildInputs(); resize(); buildViews(); refresh(); loop();';
   const instrumented = script.replace(start,
-    'globalThis.api={state,calculate,effective,portLength,radiusAt,profile,pathAt,frustumVolume,peakFlow,lengthResult,speakerDistance,speakerRadius,speakerProfile,areaBounds,measure,refresh,rebuildInputs,model,planes,sectionMats,wallMat,panelMat,document,portSliceArea,rearOpening,obstructionOverlap,meshCrosses,meshPrepare,pipeResonance,geometryError,endLength,portGap,openingToArea,addPort,throatArea,cabinetGaps,mouthGap,imageDistances,mouthPoint,roomEnd,roomError,boundaryGain,nearestMode,toRoom,exportBuild,importBuild,roomGroup,get skippedHoles(){return skippedHoles;}}; ' + start);
+    'globalThis.api={plaster,state,calculate,effective,portLength,radiusAt,profile,pathAt,frustumVolume,peakFlow,lengthResult,speakerDistance,speakerRadius,speakerProfile,areaBounds,measure,refresh,rebuildInputs,model,planes,sectionMats,wallMat,panelMat,document,portSliceArea,rearOpening,obstructionOverlap,meshCrosses,meshPrepare,pipeResonance,geometryError,endLength,portGap,openingToArea,addPort,throatArea,cabinetGaps,mouthGap,imageDistances,mouthPoint,roomEnd,roomError,boundaryGain,nearestMode,toRoom,exportBuild,importBuild,roomGroup,flow,flowMesh,flowOut,pistonField,ringField,stepFlow,stepTracer,advanceFlow,sound,soundSlices,stepSound,clearSound,advanceSound,furnishedModes,sampleRoom,itemImages,itemGap,mouthHit,itemVolume,decayTime,addItem,newItem,duct,response,get skippedHoles(){return skippedHoles;}}; ' + start);
   assert.notEqual(instrumented, script);
-  vm.runInNewContext(instrumented, context, { filename: 'assets/js/app.js' });
-  context.api.listeners = listeners;
+  vm.createContext(context); for (const { f, code } of modules) vm.runInContext(code, context, { filename: f });
+  vm.runInContext(instrumented, context, { filename: 'assets/js/app.js' });
+  context.api.listeners = listeners; context.api.stored = stored;
   // Runs queued animation frames other than the render loop.
   context.api.flushFrames = () => frames.splice(0).forEach(f => { if (f && f.name !== 'loop') f(); });
+  if (!asOpened) { const a = context.api; a.state.room.on = a.flow.on = false; a.rebuildInputs(); a.refresh(); }
   return context.api;
 }
 /* Test helpers for the mock DOM: find a labelled field's input, a button, or a results row value. */
@@ -85,6 +93,10 @@ function near(actual, expected, tolerance = 1e-8) {
   assert.ok(Math.abs(actual - expected) <= tolerance, `expected ${expected}, got ${actual}`);
 }
 
+test('the app opens with the room and airflow on', () => {
+  const a = makeApp({ asOpened: true }); assert.ok(a.state.room.on && a.flow.running && a.flowMesh.visible && !a.sound.on); assert.equal(a.roomError(), '');
+  assert.equal(a.document.getElementById('flowLegend').hidden, false); assert.equal(a.document.getElementById('roomResults').hidden, false);
+});
 test('initial view and estimates initialize', () => {
   const a = makeApp(), m = a.calculate();
   assert.ok(m.volume > 0 && m.fb > 0 && m.le > 0);
@@ -574,4 +586,296 @@ test('an added port avoids back-face areas when another free spot exists', () =>
   const mouth = a.rearOpening(); a.state.areas = [{ name: 'Plate', face: 'Back', u: -120, v: 300, w: 60, h: 60, depth: 0 }]; // covers the spot at +X
   a.addPort(); assert.ok(a.state.port.x < 0 && mouth);
   assert.ok(a.openingToArea(a.rearOpening(), a.state.areas[0]) >= 0);
+});
+function airflowButton(a) { return a.document.getElementById('views').children.find(b => b.id === 'airflow'); }
+/* Turns the airflow view on and returns a function that runs it for a number of tuning cycles. */
+function startFlow(a) {
+  if (!a.flow.on) airflowButton(a).onclick(); else a.refresh();
+  // The tracers never affect the flow; a sample of them keeps the sandboxed run short.
+  return cycles => { a.flow.count = a.flow.tracers.length = 150; const n = Math.round(cycles * 2 * Math.PI / (a.flow.omega / 60 / 100)); for (let i = 0; i < n; i++) a.stepFlow(); };
+}
+test('mouth flow matches the analytic piston solutions', () => {
+  const a = makeApp(); a.state.port.shift = 0; startFlow(a);
+  const [q] = a.flow.sources[0], R = q.radius, field = (...at) => { a.pistonField(q, ...at); return Array.from(a.flowOut); };
+  assert.equal(q.free, false); near(R, a.state.port.r * a.state.port.outside, 1e-9);
+  for (const w of [.01, .5, 1, 3]) near(field(0, 0, w * R)[2], 1 - w / Math.hypot(w, 1), .005); // on the axis of a baffled piston
+  near(field(.6 * R, .2 * R, 1e-6)[2], 1, 1e-6); near(field(1.5 * R, 0, 1e-6)[2], 0, 1e-6); // full speed on the piston, none through the baffle
+  // Everything the piston moves crosses any hemisphere around it, near or far.
+  for (const r of [2, 5.9, 8]) {
+    let flux = 0; const n = 200;
+    for (let i = 0; i < n; i++) { const c = (i + .5) / n, s = Math.sqrt(1 - c * c), [u, , w] = field(r * R * s, 0, r * R * c); flux += (u * s + w * c) / n; }
+    near(flux * 2 * Math.PI * (r * R) ** 2 / q.area, 1, .01);
+  }
+  Object.assign(a.state.port, { section: 'Rectangular', rw: 80, rh: 20 }); a.refresh();
+  const [slot] = a.flow.sources[0], [hx, hy] = slot.half, at = [30, 25, 40], sum = [0, 0, 0], n = 200;
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+    const d = [at[0] - hx * (2 * (i + .5) / n - 1), at[1] - hy * (2 * (j + .5) / n - 1), at[2]], r = Math.hypot(...d);
+    d.forEach((x, k) => sum[k] += x / r ** 3 * 4 * hx * hy / n / n / (2 * Math.PI));
+  }
+  a.pistonField(slot, ...at); sum.forEach((x, k) => near(a.flowOut[k], x, .01));
+});
+test('a vortex ring has the thin-ring velocity on its axis', () => {
+  const a = makeApp(); startFlow(a); const [q] = a.flow.sources[0], ring = { circulation: 1000, stroke: 1e3, w: 0 }, R = q.radius * Math.SQRT2;
+  for (const w of [R, 2 * R]) { a.ringField(q, ring, 0, 0, w); near(a.flowOut[2] / (1000 * R * R / (2 * Math.hypot(R, w) ** 3)), 1, .04); }
+  ring.w = 8 * q.radius; a.ringField(q, ring, 0, 0, ring.w); near(a.flowOut[2] / (1000 / (2 * R)) * 2, 1, .06); // half faded, halfway along
+});
+const ringTravel = a => Math.max(0, ...a.flow.sources[0][0].rings.filter(r => !r.forming).map(r => r.w / a.flow.sources[0][0].radius));
+test('rings are pulled back into a flared mouth and do not pile up', () => {
+  const a = makeApp(), run = startFlow(a);
+  run(30); assert.ok(ringTravel(a) < 1); assert.ok(a.flow.sources[0][0].rings.length <= 2);
+});
+test('rings escape a small mouth, also right after the flare is removed', () => {
+  const a = makeApp(), run = startFlow(a); run(2);
+  a.state.port.outside = 1; a.refresh(); run(3); assert.ok(ringTravel(a) > 5); run(20); assert.ok(a.flow.sources[0][0].rings.length < 12);
+});
+test('rings follow the jet formation criterion', () => {
+  const a = makeApp(), run = startFlow(a);
+  // Holman et al.: mean outward speed / (ω × diameter) must exceed about 0.16, give or take the shape of the edge.
+  a.state.port.outside = 2.5; for (const [target, escapes] of [[.08, false], [.32, true]]) {
+    a.state.speakers[0].exc = 1; a.refresh(); const q = a.flow.sources[0][0], ratio = 2 / Math.PI * q.peak / q.area / (a.flow.omega * 2 * q.radius);
+    a.state.speakers[0].exc = target / ratio; a.refresh(); for (const s of a.flow.sources[0]) s.rings = [];
+    a.flow.phase = 0; run(2.99); assert.equal(ringTravel(a) > 2, escapes, String(target));
+  }
+});
+test('tracers move by the calculated flow and stay out of walls', () => {
+  const a = makeApp(); a.state.room.on = true; Object.assign(a.state.room, { z: 113.5 + 46 + 60 }); Object.assign(a.state.port, { outside: 1, inside: 1, straight: 400, shift: 20 }); a.state.box.d = 700; a.state.room.z = 450;
+  const run = startFlow(a), [duct] = a.flow.ducts, m = a.calculate(), U = a.peakFlow(a.state.speakers, m.fb);
+  near(duct.peak / 1e9, U, 1e-12);
+  // Half a cycle carries air in the port by the peak-to-peak displacement 2U / (ωA).
+  const t = { duct, s: 300, u: .3, v: .2 }, n = 2000, dt = Math.PI / a.flow.omega / n;
+  for (let i = 0; i < n; i++) a.stepTracer(t, dt, Math.sin((i + .5) * Math.PI / n));
+  near(300 - t.s, 2 * U * 1e9 / (a.flow.omega * a.throatArea(a.state.port)), .01);
+  run(2);
+  for (const t of a.flow.tracers) {
+    assert.ok([t.x, t.y, t.z].every(Number.isFinite)); if (t.duct) continue;
+    if (t.region) assert.ok(a.flow.inside.containsPoint(t)); else { assert.ok(t.z >= a.state.box.d - 1e-9 || Math.abs(t.x) >= a.state.box.w / 2 || t.y <= 0 || t.y >= a.state.box.h); const q = a.toRoom(t); assert.ok(q.z >= -1e-6 && q.y >= -1e-6); }
+  }
+  assert.ok(a.flowMesh.geometry.getAttribute('head').data.array.every(Number.isFinite));
+});
+test('a recessed mouth carries tracers through the panel to the outer face', () => {
+  const a = makeApp(); Object.assign(a.state.port, { shift: -30, outside: 1 }); const run = startFlow(a), { box, port } = a.state; run(2);
+  near(a.flow.sources[0][0].center.z, box.d); let recessed = 0;
+  for (const t of a.flow.tracers) {
+    if (!t.duct && !t.region) assert.ok(t.z >= box.d - 1e-9 || Math.abs(t.x) >= box.w / 2 || t.y <= 0 || t.y >= box.h);
+    if (t.duct && t.s < 0) { recessed++; assert.ok(t.s >= -30 && Math.hypot(t.x - port.x, t.y - port.h) <= port.r + 1e-9); near(t.z, box.d - 30 - t.s, 1e-9); }
+  }
+  assert.ok(recessed > 0);
+});
+test('the airflow view can be switched off and explains when there is no flow', () => {
+  const a = makeApp(), legend = a.document.getElementById('flowLegend'), port = () => a.model.children.find(m => m.userData.group === 'port0').material, saved = a.exportBuild();
+  assert.equal(legend.hidden, true); assert.equal(a.flow.running, false); assert.equal(port().opacity, 1);
+  startFlow(a); assert.ok(a.flow.running && a.flowMesh.visible && !legend.hidden && port().opacity < 1);
+  a.state.speakers[0].active = false; a.refresh(); assert.ok(!a.flow.running && !a.flowMesh.visible); assert.match(legend.children[0].textContent, /Select a speaker/); assert.ok(legend.children[1].hidden);
+  a.state.speakers[0].active = true; a.state.box.t = 200; a.refresh(); assert.ok(!a.flow.running); assert.match(legend.children[0].textContent, /valid tuning/);
+  a.state.box.t = 13; a.refresh(); assert.ok(a.flow.running);
+  a.addPort(); a.stepFlow(); assert.equal(a.flow.ducts.length, 2); near(a.flow.ducts[0].peak + a.flow.ducts[1].peak, a.peakFlow(a.state.speakers, a.calculate().fb) * 1e9, 1);
+  const kept = a.flow.sources[0][1].rings; a.state.ports.splice(0, 1); a.state.activePort = 0; a.refresh(); assert.equal(a.flow.sources[0][0].rings, kept); // rings stay with their port
+  a.importBuild(saved); a.stepFlow(); assert.equal(a.flow.ducts.length, 1);
+  airflowButton(a).onclick();
+  assert.ok(legend.hidden && !a.flow.running && !a.flowMesh.visible); assert.equal(port().opacity, 1); assert.equal(a.exportBuild(), saved);
+});
+test('airflow controls pause, step, retime, retune and reset the view', () => {
+  const a = makeApp(), legend = a.document.getElementById('flowLegend'), saved = a.exportBuild(); a.flow.count = 100; startFlow(a);
+  const [warning, body] = legend.children, rows = body.children.at(-1).children[1].children, slide = (i, v) => { const input = rows[i].children[2]; input.value = String(v); input.oninput(); };
+  const { flow } = a, duct = () => flow.ducts[0], fb = a.calculate().fb, full = duct().peak; assert.ok(warning.hidden && !body.hidden);
+  // Paused frames leave the flow alone, and resuming does not catch up.
+  flow.last = 0; a.advanceFlow(20); assert.ok(flow.phase > 0); findButton(legend, 'Pause').onclick(); const phase = flow.phase;
+  a.advanceFlow(1000); assert.equal(flow.phase, phase); a.refresh(); assert.equal(flow.phase, phase); assert.equal(findButton(legend, 'Step').disabled, false);
+  findButton(legend, 'Step').onclick(); near(flow.phase - phase, 4 * 2 * Math.PI * fb / 60 / 100, 1e-12);
+  findButton(legend, 'Play').onclick(); const resumed = flow.phase; a.advanceFlow(1001); assert.equal(flow.phase, resumed); assert.equal(findButton(legend, 'Step').disabled, true);
+  // Playback speed changes only the time step.
+  slide(0, 7); assert.equal(flow.slow, 50); a.stepFlow(); near(flow.phase - resumed, 2 * Math.PI * fb / 60 / 50, 1e-12); assert.equal(duct().peak, full);
+  // The cones keep their excursion: the port follows them far below the tuning and lets go above it.
+  for (const f of [10, 90]) {
+    slide(1, f); const r = f / fb, cones = flow.sources[1].at(-1).peak; near(flow.omega, 2 * Math.PI * f, 1e-9); near(cones / full, r, 1e-9);
+    near(duct().peak / cones, 1 / Math.sqrt((1 - r * r) ** 2 + r * r), 1e-9); assert.equal(flow.sources[0][0].peak, duct().peak); assert.equal(flow.sources[1][0].peak, -duct().peak); assert.ok(duct().peak < full);
+  }
+  a.refresh(); near(flow.omega, 2 * Math.PI * 90, 1e-9); // edits keep a chosen frequency
+  slide(1, Math.round(fb)); assert.equal(flow.frequency, null); near(duct().peak, full, 1e-3); // snaps to the tuning
+  slide(2, 500); assert.equal(flow.tracers.length, 500); a.stepFlow(); slide(3, 2); near(a.flowMesh.material.uniforms.trail.value, 1 / 17);
+  findButton(legend, 'Reset').onclick(); assert.deepEqual([flow.slow, flow.frequency, flow.count, flow.tracers.length, flow.trail], [100, null, 2400, 2400, 12]);
+  assert.equal(a.exportBuild(), saved);
+});
+/* A room without obstructions, with the sound view on and no absorption unless given. */
+function soundRoom(room = {}) {
+  const a = makeApp(); Object.assign(a.state.room, { on: true, w: 3000, l: 4000, h: 2400, x: 1500, z: 1000, y: 800, absorb: 0 }, room); a.sound.on = true; a.refresh(); return a;
+}
+test('obstruction images match a direct integral and approach a wall', () => {
+  const a = makeApp(); Object.assign(a.state.room, { on: true, w: 9000, l: 9000, h: 9000, x: 4000, z: 4000, y: 3000 }); const mouth = a.mouthPoint(a.state.port), q = a.toRoom(mouth);
+  a.state.furniture = [{ ...a.newItem(), w: 700, h: 500, l: 100, x: q.x + 150, y: q.y - 100, z: q.z - 170 }]; // front face 120 mm behind the mouth
+  let sum = 0; const n = 400; for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) { const x = -200 + 700 * (i + .5) / n, y = -100 + 500 * (j + .5) / n; sum += 120 / (x * x + y * y + 120 * 120) ** 2 * 700 * 500 / n / n; }
+  near(a.itemImages(mouth) * 8 * Math.PI ** 2 / sum, 1, 1e-4);
+  Object.assign(a.state.furniture[0], { w: 1e7, h: 1e7, x: q.x, y: q.y - 5e6 }); near(a.itemImages(mouth) * 4 * Math.PI * 240, 1, 1e-3);
+});
+test('obstructions change the mouth gap, clearances, tuning, air volume and decay time', () => {
+  const a = makeApp(), r = a.state.room, p = a.state.port; Object.assign(r, { on: true, x: 2000, z: 2000, y: 500 }); const open = a.calculate().fb, wall = a.mouthGap(p), decay = a.decayTime(), q = a.toRoom(a.mouthPoint(p));
+  const f = { ...a.newItem(), w: 800, l: 400, h: 1500, x: q.x, z: q.z - 260 }; a.state.furniture = [f];
+  near(a.mouthGap(p), 60, 1e-9); assert.equal(a.mouthHit(p).name, 'Box'); assert.ok(wall > 1000 && a.calculate().fb < open); assert.equal(a.roomError(), '');
+  near(a.itemGap(f), 46 + 60, 1e-9); r.turn = 90; assert.ok(a.mouthGap(p) > 1000); r.turn = 0;
+  near(a.itemVolume(), 800 * 400 * 1500); a.state.furniture.push({ ...f }); near(a.itemVolume(), 800 * 400 * 1500); a.state.furniture.pop();
+  f.absorb = 80; assert.ok(a.decayTime() < decay);
+  f.z = q.z - 190; assert.match(a.roomError(), /outside mouth/); f.z = 2000; assert.match(a.roomError(), /cabinet passes through Box/); f.z = 100; assert.match(a.roomError(), /Box reaches outside/);
+  Object.assign(f, { z: 2000, y: 0, h: 500 }); assert.equal(a.roomError(), ''); near(a.itemGap(f), 0); // the speaker may stand on it
+  a.state.furniture = []; r.w = 4000; r.l = 5000; r.h = 2500; near(a.decayTime(), .161 * 50 / 8.5, 1e-9); // Sabine: 50 m³, 85 m², 10%
+});
+test('room modes with obstructions match rooms with an exact answer', () => {
+  const a = makeApp(), r = a.state.room; Object.assign(r, { on: true, w: 4000, l: 5000, h: 2400 }); const empty = a.furnishedModes(90);
+  empty.modes.forEach(m => near(m.f, 343 / 2 * Math.hypot(m.n[0] / 4, m.n[1] / 2.4, m.n[2] / 5), 2e-3));
+  // A block filling one end leaves a room 4 m long.
+  a.state.furniture = [{ ...a.newItem(), w: 4000, h: 2400, l: 1000, x: 2000, z: 500 }]; const short = a.furnishedModes(90), exact = [];
+  for (let x = 0; x < 5; x++) for (let y = 0; y < 5; y++) for (let z = 0; z < 5; z++) exact.push(343 / 2 * Math.hypot(x / 4, y / 2.4, z / 4));
+  exact.sort((p, q) => p - q); short.modes.slice(0, 5).forEach((m, i) => near(m.f / exact[i + 1], 1, .006));
+  // A small rigid block lowers a mode where the air moves and raises it where the pressure peaks.
+  const box = a.state.furniture[0] = { ...a.newItem(), w: 1000, h: 1000, l: 600, x: 2000, z: 2500 }; assert.ok(a.furnishedModes(90).axial[2] < 34.2); box.z = 300; assert.ok(a.furnishedModes(90).axial[2] > 34.3);
+});
+test('partitions, wall linings and tight rooms are handled', () => {
+  const a = makeApp(), r = a.state.room; r.on = true; a.state.furniture = [{ ...a.newItem(), w: 4000, h: 2400, l: 20, x: 2000, z: 3500 }]; // seals off two rooms, 3.5 m and 1.5 m long
+  const split = a.furnishedModes(90); assert.ok(split.modes.every(m => m.f > 30)); near(split.axial[0], 42.875, .3); assert.ok(split.modes.some(m => Math.abs(m.f - 49) < .3));
+  // A rug absorbs over its own area in place of the floor, once even when doubled.
+  const total = () => { let s = 0; for (const x of a.sound.grid.loss) s += x; return s; }; r.absorb = 0; a.state.furniture = []; a.sound.on = true; a.refresh(); assert.equal(total(), 0);
+  a.state.furniture = [{ ...a.newItem(), w: 2000, l: 3000, h: 20, x: 2500, z: 3000, absorb: 50 }]; a.refresh(); const one = total(); assert.ok(one > .3); a.state.furniture.push({ ...a.state.furniture[0] }); a.refresh(); near(total(), one);
+  a.state.furniture = []; Object.assign(a.state.box, { w: 490, h: 490, d: 470 }); Object.assign(r, { w: 500, l: 500, h: 500, x: 250, z: 250, y: 0 }); a.state.port.shift = 5; a.refresh();
+  assert.equal(a.roomError(), ''); assert.ok(!a.sound.running); assert.match(a.document.getElementById('soundLegend').children[0].textContent, /too little open air/);
+});
+test('sound spreads at the speed of sound with the free-field pressure', () => {
+  const a = soundRoom({ w: 5000, l: 5000, h: 5000, x: 2500, z: 1500, y: 2300 }), s = a.sound, g = s.grid; s.sources.length = 1; s.sources[0].cell = g.at(...g.axes.map(x => x.n >> 1));
+  s.signal = 'Pulse'; s.frequency = 150; a.clearSound(); const c = g.axes.map(x => x.center[x.n >> 1]), D = s.sources[0].volume, w = Math.PI * 150;
+  for (const R of [1, 1.6]) {
+    a.clearSound(); const seen = [], want = [];
+    while (s.time < .0122) { // the first echo arrives after this
+      a.stepSound(); seen.push(a.sampleRoom(g, s.now, c[0] + R, c[1], c[2])); const u = s.time - s.dt - R / 343 - 1.1 / 150; // the field lags the signal by one step
+      want.push(1.2 * D / (4 * Math.PI * R) * (4 * w ** 4 * u * u - 2 * w * w) * Math.exp(-w * w * u * u)); // ρ D″(t − R/c) / 4πR
+    }
+    const top = Math.max(...want.map(Math.abs)); near(Math.max(...seen.map((v, i) => Math.abs(v - want[i]))) / top, 0, .12);
+  }
+});
+test('sound energy holds in a rigid room, decays with absorption and stays out of obstructions', () => {
+  const energy = a => { const { now, before, grid: g, dt } = a.sound; let sum = 0; for (let n = g.start; n < g.end; n++) { sum += g.volume[n] * ((now[n] - before[n]) / dt / 343) ** 2; g.link.forEach((l, k) => sum += l[n] * (now[n + g.stride[k]] - now[n]) * (before[n + g.stride[k]] - before[n])); } return sum; };
+  const ring = (absorb, furniture = []) => { const a = soundRoom({ absorb }); a.state.furniture = furniture.map(f => ({ ...a.newItem(), ...f })); a.refresh(); a.sound.signal = 'Pulse'; a.clearSound(); while (a.sound.time < .04) a.stepSound(); a.sound.sources = []; const start = energy(a); for (let i = 0; i < 600; i++) a.stepSound(); return [a, energy(a) / start]; };
+  near(ring(0)[1], 1, .01); const bare = ring(10)[1], soft = ring(40)[1]; assert.ok(bare < .95 && soft < bare);
+  const [a, kept] = ring(0, [{ name: 'Table', w: 1400, l: 800, h: 40, y: 710, x: 1500, z: 2500, absorb: 0 }, { w: 800, l: 800, h: 900, x: 600, z: 3300, absorb: 0 }]); near(kept, 1, .01);
+  const g = a.sound.grid; let inside = 0; for (let n = g.start; n < g.end; n++) if (g.solid[n]) { inside++; assert.equal(a.sound.now[n], 0); } assert.ok(inside > 50);
+  const [i, k] = [1.5, 2.5].map((x, n) => g.axes[2 * n].center.findIndex(c => c >= x)), j = g.axes[1].nearest(.73); assert.equal(g.link[1][g.at(i, j - 1, k)], 0); assert.ok(g.link[1][g.at(1, j - 1, 1)] > 0); // only the tabletop is closed
+});
+test('the box resonance drives the port as in the airflow view, a quarter cycle behind at the tuning', () => {
+  const a = soundRoom(), s = a.sound; for (const f of [s.tuning, 25, 100]) {
+    s.frequency = f; a.clearSound(); while (s.time < 1.5) a.stepSound(); let cone = 0, port = 0, both = 0; const n = Math.round(20 / f / s.dt);
+    for (let i = 0; i < n; i++) { a.stepSound(); const x = s.moved[0][0], y = s.moved[1][0]; cone += x * x; port += y * y; both += x * y; }
+    const r = f / s.tuning, gain = 1 / Math.hypot(1 - r * r, r); near(Math.sqrt(port / cone), gain, .03 * gain); near(both / cone, -(1 - r * r) * gain ** 2, .04);
+  }
+});
+test('the sound view toggles from the room inputs, follows edits and keeps its controls to itself', () => {
+  const a = makeApp(), room = a.document.getElementById('room'), legend = a.document.getElementById('soundLegend'), button = () => room.children.find(c => c.show); assert.equal(button(), undefined);
+  const toggle = room.children[0].children[0]; toggle.checked = true; toggle.onchange(); const saved = a.exportBuild(); startFlow(a); assert.ok(legend.hidden && a.flow.running);
+  button().onclick(); assert.ok(a.sound.running && !legend.hidden && !a.flow.on && !a.flow.running && a.soundSlices[0].mesh.visible && !a.soundSlices[1].mesh.visible); assert.equal(a.exportBuild(), saved);
+  a.sound.last = 0; a.advanceSound(50); assert.ok(a.sound.time > 0 && a.sound.panel.readout.textContent); const { time, now } = a.sound; a.refresh(); assert.ok(a.sound.time === time && a.sound.now === now); // unrelated edits keep the waves
+  a.state.speakers[0].exc = 5; a.refresh(); assert.equal(a.sound.time, 0); a.advanceSound(100); const started = a.sound.time; assert.ok(started > 0); // a new source starts over
+  findButton(legend, 'Pause').onclick(); a.advanceSound(500); assert.equal(a.sound.time, started); findButton(legend, 'Step').onclick(); assert.ok(a.sound.time > started); findButton(legend, 'Play').onclick();
+  const pitch = legend.children[1].children.at(-1).children[1].children[1].children[2]; pitch.value = '90'; pitch.oninput(); assert.ok(a.sound.frequency === 90 && a.sound.time === 0); // a new tone starts in a silent room
+  findButton(legend, 'Loudness').onclick(); assert.equal(a.soundSlices[0].mesh.material.uniforms.loud.value, 1); findButton(legend, 'Pulse').onclick(); assert.equal(a.sound.time, 0);
+  findButton(legend, 'Reset').onclick(); assert.ok(a.sound.view === 'Pressure' && a.sound.signal === 'Tone');
+  a.state.speakers[0].active = false; a.refresh(); assert.ok(!a.sound.running && !a.soundSlices[0].mesh.visible); assert.match(legend.children[0].textContent, /Select a speaker/); a.state.speakers[0].active = true;
+  a.state.room.x = 10; a.refresh(); assert.match(legend.children[0].textContent, /left wall/); a.state.room.x = 1200; a.refresh(); assert.ok(a.sound.running);
+  airflowButton(a).onclick(); assert.ok(a.flow.on && !a.sound.on && legend.hidden); button().onclick(); toggle.checked = false; toggle.onchange(); assert.ok(!a.sound.on && legend.hidden && !a.sound.running);
+});
+test('obstructions are added, edited, removed and saved, and old build files still load', () => {
+  const a = makeApp(), room = a.document.getElementById('room'); a.state.room.on = true; a.rebuildInputs(); a.refresh(); const out = a.document.getElementById('roomOut'), empty = rowValue(out, 'Length');
+  for (const kind of ['Sofa', 'Table', 'Bookcase', 'Bed', 'Box', 'Box']) findButton(room, '+ ' + kind).onclick(); assert.equal(a.roomError(), ''); assert.deepEqual(Array.from(a.state.furniture, f => f.name).slice(-2), ['Box', 'Box 2']);
+  a.state.furniture.forEach((f, i) => a.state.furniture.slice(0, i).forEach(o => assert.ok(Math.abs(o.x - f.x) >= (o.w + f.w) / 2 || Math.abs(o.z - f.z) >= (o.l + f.l) / 2, f.name + ' overlaps ' + o.name)));
+  assert.notEqual(rowValue(out, 'Length'), empty); assert.match(rowValue(out, 'Length'), /34\.3 empty/); assert.ok(rowValue(out, 'Sofa'));
+  a.state.furniture[0].w += 100; a.refresh(true); assert.match(rowValue(out, 'Length'), /Updates when/); a.refresh(); assert.match(rowValue(out, 'Length'), /empty/);
+  const text = a.exportBuild(), b = makeApp(); b.importBuild(text); assert.equal(b.exportBuild(), text); assert.equal(b.state.furniture.length, 6);
+  const old = JSON.parse(text); delete old.state.furniture; delete old.state.room.absorb; b.importBuild(JSON.stringify(old)); assert.equal(b.state.furniture.length, 0); assert.equal(b.state.room.absorb, 10);
+  old.state.furniture = [{ name: 'x' }]; assert.throws(() => b.importBuild(JSON.stringify(old)), /furniture 1 › w is missing/);
+  const slider = () => room.children.flatMap(c => c.children || []).find(c => c.children?.[0]?.textContent === 'From left wall (mm)').children[1]; a.state.room.w = 8000; a.refresh(); assert.equal(slider().max, 8000); a.state.room.w = 4000; a.refresh();
+  while (a.state.furniture.length) findButton(room, 'Remove obstruction').onclick(); assert.equal(rowValue(out, 'Length'), empty);
+  Object.assign(a.state.room, { w: 600, l: 600, h: 500 }); a.addItem('Bed'); assert.ok(a.state.furniture[0].w <= 600 && a.state.furniture[0].l <= 600);
+});
+test('theme choice overrides the system, is remembered, and stays out of builds', () => {
+  const wall = a => a.plaster.color.getHex(), active = a => a.document.getElementById('theme').children.filter(b => b.className === 'active').map(b => b.textContent);
+  const a = makeApp({ systemDark: true }), light = makeApp({ systemDark: false }), darkWall = wall(a), lightWall = wall(light), saved = a.exportBuild();
+  const root = a.document.documentElement, pick = label => findButton(a.document.getElementById('theme'), label).onclick();
+  assert.notEqual(darkWall, lightWall); assert.deepEqual(active(a), ['System']);
+  pick('Light'); assert.deepEqual([root.dataset.theme, a.stored.get('theme'), wall(a), ...active(a)], ['light', 'light', lightWall, 'Light']);
+  pick('Dark'); assert.deepEqual([root.dataset.theme, a.stored.get('theme'), wall(a), ...active(a)], ['dark', 'dark', darkWall, 'Dark']);
+  pick('Light'); pick('System'); assert.ok(!('theme' in root.dataset) && !a.stored.has('theme')); assert.equal(wall(a), darkWall); assert.deepEqual(active(a), ['System']);
+  assert.equal(a.exportBuild(), saved);
+  const reopened = makeApp({ theme: 'dark', systemDark: false }); assert.equal(wall(reopened), darkWall); assert.deepEqual(active(reopened), ['Dark']);
+});
+/* Response workspace. */
+const flat = e => [e, ...(e.children || []).flatMap(flat)], textOf = e => flat(e).map(x => typeof x === 'string' ? x : x.textContent || '').join(' ');
+function openResponse(a) { findButton(a.document.getElementById('workspaces'), 'Response').onclick(); }
+test('the port handed to the response model keeps the effective length and tuning of the geometry', () => {
+  const a = makeApp(), { portMass } = require('../assets/js/physics/port.js'), air = { density: 1.2, speed: 343 };
+  for (const change of [{}, { section: 'Rectangular' }, { shift: 0, angle: 60 }, { shape: 'Exponential', flare: 20, inside: 3, outside: 3 }, { section: 'Round', shape: 'Linear' }, { shape: 'Exponential', flare: 10, straight: 2000 }, { flare: 0 }]) {
+    Object.assign(a.state.port, change); const d = a.duct(a.state.port), area = a.throatArea(a.state.port) / 1e6;
+    near(portMass(d, air) * area / 1.2 * 1000 / a.effective(), 1, 2e-3); near(d.segments.reduce((sum, s) => sum + s.length, 0) * 1000, a.portLength(), 1e-9);
+  }
+});
+test('the response workspace asks for missing values, then simulates the modelled box', () => {
+  const a = makeApp(); openResponse(a); const $ = id => a.document.getElementById(id);
+  assert.equal($('workGeometry').hidden, true); assert.equal($('simEmpty').hidden, false); assert.match($('simEmptyText').textContent, /Fs, .*moving mass or equivalent volume/);
+  $('simExample').onclick(); assert.equal($('simEmpty').hidden, true); assert.equal($('simCharts').children.length, 7);
+  const { result, sum } = a.response.last; near(result.fb / a.calculate().fb, 1, .005); assert.ok(sum.f3 > 20 && sum.f3 < 200); assert.match(textOf($('simResults')), /made-up values, not a real product/);
+  a.state.simulation.kind = 'Sealed'; a.response.update(); assert.equal($('simCharts').children.length, 6); assert.equal(a.response.last.result.fb, null);
+  a.state.box.w = 20; a.response.update(); assert.match($('simEmptyText').textContent, /Net volume must be positive/); assert.equal(a.response.last, null);
+});
+test('driver entries accept units, reject bad input and keep the last value', () => {
+  const { parseEntry } = require('../assets/js/simulation.js'), context = globalThis.SPM; assert.ok(context.simulation);
+  const units = require('../assets/js/physics/units.js'); context.units = units;
+  near(parseEntry('12', 'L'), 12); near(parseEntry(' 1 ft3 ', 'L'), 28.316846592); near(parseEntry('0.5 in', 'mm'), 12.7); near(parseEntry('68 °F'.replace('68 °F', '293.15 K'), '°C'), 20); assert.equal(parseEntry('  ', 'L'), null);
+  assert.throws(() => parseEntry('12 kg', 'L'), /different quantities/); assert.throws(() => parseEntry('abc', 'L'), /Enter a number/); assert.throws(() => parseEntry('3 furlongs', 'mm'), /Unknown unit/);
+  const a = makeApp(); openResponse(a); const field = label => a.document.getElementById('simDriver').children.find(r => r.children?.[0]?.textContent === label).children[1];
+  const fs = field('Resonance Fs (Hz)'); fs.value = '40'; fs.onchange(); assert.equal(a.state.simulation.driver.fs, 40); fs.value = '-3'; fs.onchange(); assert.equal(a.state.simulation.driver.fs, 40);
+  fs.value = ''; fs.onchange(); assert.equal(a.state.simulation.driver.fs, null);
+});
+test('builds keep the driver, and older or damaged files are handled', () => {
+  const a = makeApp(), d = a.state.simulation.driver; Object.assign(d, { fs: 31.5, model: 'Test', vas: 40 }); a.state.simulation.qa = 80; const text = a.exportBuild();
+  d.fs = 99; a.state.simulation.qa = null; a.importBuild(text); assert.equal(a.state.simulation.driver.fs, 31.5); assert.equal(a.state.simulation.driver.re, null); assert.equal(a.state.simulation.qa, 80);
+  const old = JSON.parse(text); delete old.state.simulation; a.importBuild(JSON.stringify(old)); assert.equal(a.state.simulation.driver.fs, null); assert.equal(a.state.simulation.voltage, 2.83);
+  const partial = JSON.parse(text); delete partial.state.simulation.driver.pe; delete partial.state.simulation.air; a.importBuild(JSON.stringify(partial)); assert.equal(a.state.simulation.driver.pe, null); assert.equal(a.state.simulation.air.temperature, 20);
+  for (const [key, value] of [['voltage', 0], ['kind', 'Horn'], ['driver', null], ['qa', 'x']]) { const bad = JSON.parse(text); bad.state.simulation[key] = value; assert.throws(() => a.importBuild(JSON.stringify(bad)), /simulation/); }
+  assert.equal(a.state.simulation.air.temperature, 20);
+});
+test('contradictory driver values are shown and the data export has one row per frequency', () => {
+  const a = makeApp(); openResponse(a); a.document.getElementById('simExample').onclick(); Object.assign(a.state.simulation.driver, { bl: 12, maker: 'x' }); a.response.update();
+  assert.match(textOf(a.document.getElementById('simResults')), /contradict each other/);
+  const { toCSV } = require('../assets/js/simulation.js'), rows = toCSV(a.response.last.result, ['Port, "1"']).trim().split('\r\n'); assert.equal(rows.length, 241); assert.ok(rows.every(r => r.split(',').length === 10));
+});
+test('half of the eddy-current pair is reported instead of ignored', () => {
+  const a = makeApp(); openResponse(a); a.document.getElementById('simExample').onclick(); a.state.simulation.driver.l2 = 1; a.response.update();
+  assert.match(a.document.getElementById('simEmptyText').textContent, /L2 and R2 belong together/); a.state.simulation.driver.r2 = 3; a.response.update(); assert.ok(a.response.last);
+});
+test('a passive radiator box asks for its values, then shows its travel in the charts, results and export', () => {
+  const a = makeApp(); openResponse(a); const $ = id => a.document.getElementById(id), s = a.state.simulation; $('simExample').onclick(); s.kind = 'Passive radiator'; a.response.buildInputs(); a.response.update();
+  assert.match($('simEmptyText').textContent, /for the passive radiator: Resonance Fs, Mechanical Qms, Cone area Sd, moving mass/);
+  Object.assign(s.radiator, { fs: 20, qms: 8, sd: 330, mms: 90, added: 60, xmax: 12 }); a.response.update(); const { result, sum } = a.response.last;
+  near(result.system.radiator.mms, .15); near(result.system.radiator.sd, .033); near(result.system.radiator.fs, 20 * Math.sqrt(90 / 150)); assert.equal($('simCharts').children.length, 7); assert.ok(sum.radiator.peak > 0);
+  const { toCSV } = require('../assets/js/simulation.js'), rows = toCSV(result, ['Port']).trim().split('\r\n').map(r => r.split(',')), column = rows[0].indexOf('Passive radiator excursion one way peak (mm)'); assert.ok(rows.every(r => r.length === rows[0].length)); near(+rows[50][column] / result.rows[49].radiatorPeak / 1000, 1, 1e-5);
+  s.radiator.xmax = .5; a.response.update(); const limited = a.response.last.sum; near(limited.excursionVoltage, 2.83 * .0005 / limited.radiator.peak, 1e-9); assert.ok(limited.excursionVoltage < sum.excursionVoltage);
+  s.radiator.vas = 1; a.response.update(); assert.match(textOf($('simResults')), /mass and equivalent volume contradict/); s.radiator.vas = null;
+  for (const kind of ['Sealed', 'Infinite baffle', 'Ported']) { s.kind = kind; a.response.update(); const lines = toCSV(a.response.last.result, ['Port']).trim().split('\r\n').map(r => r.split(',').length); assert.ok(lines.every(n => n === lines[0]), kind); }
+  const old = JSON.parse(a.exportBuild()); delete old.state.simulation.radiator; delete old.state.simulation.panel; a.importBuild(JSON.stringify(old)); assert.equal(a.state.simulation.radiator.fs, null); assert.equal(a.state.simulation.panel.modulus, null);
+});
+test('the mark on a required value goes away once a value that replaces it is entered', () => {
+  const a = makeApp(); openResponse(a); const row = label => a.document.getElementById('simDriver').children.find(r => r.children?.[0]?.textContent === label), mark = label => row(label).children[0].children[0].textContent;
+  assert.equal(mark('Equivalent volume Vas (L)'), 'required'); const mms = row('Moving mass Mms (g)').children[1]; mms.value = '20'; mms.onchange(); assert.equal(mark('Equivalent volume Vas (L)'), ''); assert.equal(mark('Moving mass Mms (g)'), ''); assert.equal(mark('Resonance Fs (Hz)'), 'required');
+});
+test('panel resonances need entered material values and rise with bracing', () => {
+  const a = makeApp(); openResponse(a); const out = () => textOf(a.document.getElementById('simPanelOut')), t = a.state.simulation.panel; assert.match(out(), /Still needed: elastic modulus, density, Poisson/);
+  Object.assign(t, { modulus: 4, density: 750, poisson: .3 }); a.response.update(); const low = () => Number(/(\d+)–(\d+) Hz/.exec(out())[1]), before = low(); assert.match(out(), /Front and back, 199 × 397 mm/); near(before, Math.PI / 2 * Math.sqrt(4e9 * .013 ** 2 / (12 * .91 * 750)) * (1 / .199 ** 2 + 1 / .397 ** 2), .5); t.bracesH = 1; a.response.update(); assert.ok(low() > before);
+});
+test('an impedance file fills the driver, and a bad file changes nothing', () => {
+  const a = makeApp(); openResponse(a); const { freeAir } = require('../assets/js/physics/impedance.js'), d = () => a.state.simulation.driver, fit = a.document.getElementById('simFit'), real = { re: 5.8, fs: 32, qms: 4.2, qes: .38, le: .0004, l2: .0009, r2: 4 };
+  const text = Array.from({ length: 200 }, (_, i) => { const f = 4 * 1000 ** (i / 199), z = freeAir(real, f); return [f, Math.hypot(...z), Math.atan2(z[1], z[0]) * 180 / Math.PI].join(' '); }).join('\n');
+  Object.assign(d(), { sd: 200, mms: 30, bl: 99, qts: 9 }); a.response.importDriver('w.zma', text); near(d().fs, 32, .01); near(d().qes, .38, .001); near(d().le, .4, .002); assert.deepEqual([d().sd, d().mms, d().bl, d().qts], [200, 30, null, null]); assert.ok(a.response.last);
+  assert.equal(fit.hidden, false); assert.match(textOf(fit), /close fit/); const before = JSON.stringify(d()); a.response.importDriver('x.zma', 'nothing'); a.response.importDriver('w.frd', text); a.response.importDriver('x.json', '{"format":"other"}'); a.response.importDriver('x.json', '{broken'); a.response.importDriver('x.json', '{"format":"speaker-driver","version":1}'); assert.equal(JSON.stringify(d()), before);
+  a.document.getElementById('simExample').onclick(); assert.equal(fit.hidden, true);
+});
+test('drivers are saved in the browser, loaded, replaced, removed and exchanged as files', () => {
+  const a = makeApp(); openResponse(a); const p = a.document.getElementById('simDriver'), d = a.state.simulation.driver, list = () => p.children[1].children[1], names = () => list().children.map(o => o.textContent), pick = n => { const e = list(); e.value = String(names().indexOf(n) - 1); e.onchange(); };
+  pick('Dayton Audio RS100-4'); assert.equal(d.fs, 84.79); assert.ok(a.response.last.sum.f3 > 30 && a.response.last.sum.f3 < 60); assert.ok(a.response.last.result.system.driver.checks.every(c => c.level === 'ok'));
+  Object.assign(d, { maker: 'Me', model: 'One', fs: 40 }); findButton(p, 'Save to library').onclick(); d.fs = 41; findButton(p, 'Save to library').onclick(); assert.equal(names().filter(n => n === 'Me One').length, 1);
+  findButton(p, 'Clear driver').onclick(); assert.equal(d.fs, null); pick('Me One'); assert.equal(d.fs, 41); a.response.importDriver('d.json', JSON.stringify({ format: 'speaker-driver', version: 1, driver: { ...d, fs: 33 } })); assert.equal(d.fs, 33);
+  findButton(p, 'Remove from library').onclick(); assert.ok(!names().includes('Me One')); a.stored.set('drivers', '[{"fs":"x"},5]'); a.response.buildInputs(); assert.equal(names().length, 3);
 });

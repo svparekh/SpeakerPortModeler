@@ -1,3 +1,5 @@
+Document references you used through the process. Update docs as you go
+
 # Agent Instructions
 
 ## Core Principles
