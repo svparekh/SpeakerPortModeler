@@ -1,7 +1,8 @@
 # Engineering notes
 
 What the program calculates, how far each result can be trusted, and what is still to be built.
-Update this file whenever a model or its status changes. Sources are listed in [REFERENCES.md](REFERENCES.md).
+Update this file whenever a model or its status changes. Sources are listed in [REFERENCES.md](REFERENCES.md),
+measurements still needed in [MISSING_DATA.md](MISSING_DATA.md).
 
 ## Structure
 
@@ -15,12 +16,14 @@ A static site with plain scripts, no build step and no server. It is published a
 | Driver values from an impedance curve | `assets/js/physics/impedance.js` | Reads ZMA, FRD, CLIO and DATS text; least-squares fit. |
 | Ports | `assets/js/physics/port.js` | Lossy transmission line, flow numbers. |
 | Driver, box and port or passive radiator together | `assets/js/physics/box.js` | Frequency sweep. |
+| Sound around a free-standing box | `assets/js/physics/diffraction.js` | Boundary elements, once per box shape. |
 | Cabinet panels | `assets/js/physics/panel.js` | Lowest bending resonances. |
+| Walls, wall layers and eddies of the airflow view | `assets/js/physics/airflow.js` | Works in any consistent units; the view uses mm and s. |
 | Response workspace | `assets/js/simulation.js` | Inputs, unit conversion, charts, results. No equations beyond summaries of a sweep. |
 | 3D model, clearances, room, airflow and sound views | `assets/js/app.js` | Existing program. Works in millimetres. |
 
 Files in `physics/` never touch the page, run in Node, and state their inputs, assumptions and limits in their header.
-A response sweep takes about 12 ms, so it runs on the page. Structural FEM and room solves for larger models should move to a Web Worker,
+A response sweep takes about 12 ms, so it runs on the page. A free-standing box adds about 0.1 s, or up to 0.7 s for one over a metre high, when its shape or the parts' positions change. Structural FEM and room solves for larger models should move to a Web Worker,
 with progress and cancelling. WebAssembly or a server is not justified by any current calculation.
 
 ## Audit of the original program
@@ -34,7 +37,7 @@ Baseline: 66 tests, all passing, before any change.
 | Tuning, effective length, length solver | Corrected | Flared ports were tuned too high: the bore was summed in flat slices, which leaves out the air's sideways motion. Straight ports are unchanged. Still a fixed 343 m/s; the response workspace uses the entered air, so tunings differ by about 0.3%. |
 | Port air speed | Extend | Assumes full excursion at tuning, which overstates it. The response workspace now predicts it from driver data. |
 | Room modes, boundary gain, decay | Retain | Documented and tested. |
-| Airflow and sound views | Retain | Simplified flow and wave models, labelled as such. Not CFD. |
+| Airflow and sound views | Extend | Simplified flow and wave models, labelled as such. Not CFD. The airflow view now has walls that turn the air and fine turbulence, see below. |
 | Build files | Extend | Same format and version. New data is optional, so old files load; older copies of the program ignore it. |
 
 Known debt: `app.js` holds state, geometry, solvers, drawing and page code in one closure. Split it only where a new feature needs the piece,
@@ -52,6 +55,7 @@ impedance peaks and the level of three drivers, two of them in closed boxes, hav
 | Sealed, vented, passive radiator, infinite baffle | Lumped box with QL, QA, QP; ports as below | Yes | Box and cone under about a quarter wavelength |
 | Port | Transmission line with boundary-layer losses | Yes | Plane waves, smooth walls, low air speed |
 | Air mass in a flare | Second-order potential flow, levelled off with one fitted constant | Yes | Round flares. A rectangular flare is treated as a round one of equal area |
+| Free-standing box | Boundary elements over the rigid outside, by reciprocity | Yes, a separate time-domain solution | On the front axis, far away, to 1 kHz |
 | Cabinet panels | Thin isotropic plate, edges turning or rigid | Yes, exact and finite-difference solutions | Lowest resonance, spans over ten thicknesses, no cutouts |
 | Port flow numbers | Mach, Reynolds, stroke | Definitions only | Diagnostics, not noise prediction |
 
@@ -61,7 +65,27 @@ power balance 0.008%; Small's vented response 0.07 dB in its low-frequency limit
 port wall and radiation losses. End-correction values are inputs to these checks and are not covered by them.
 Passive radiator boxes match a nodal solve to rounding error. The flare factor was checked with a separate finite-element solver on ten round flares:
 the end correction is within 0.044 mouth radii and tuning within 0.2%. Flared rectangular ports from 50 × 50 to 150 × 20 mm are within 0.8% in tuning.
-Those finite-element runs were done once and are not part of the test files. Flares ending free inside the box were not covered by them.
+The free-standing box was checked with a finite-difference time-domain solver that uses neither reciprocity nor boundary elements, itself within 0.2 dB of the
+exact series for a rigid sphere: within 0.3 dB for an ordinary cabinet, front and back, 0.45 dB near its corners. Larger boxes are less exact, see the page notes.
+The finite-element runs were done once and are not part of the test files. Flares ending free inside the box were not covered by them.
+
+### Airflow view
+
+It only draws; no result on the page depends on it. The flow at any point is the sum of these parts:
+
+| Part | Method | Checked | Limits |
+|---|---|---|---|
+| Port mouths and driver backs | Closed-form potential flow of a piston | Exact axis solution, numerical integration | One speed across each mouth |
+| Vortex rings | Slug model; each ring moves by its own speed, the port flow and the walls | Thin-ring formula, jet formation criterion | Coaxial with the port until a wall moves them; no tilt |
+| Walls, ports, recesses, furniture | Potential flow on a grid of about 9,000 cells cancels the flow through every surface | Mirror-image solution; under 3% of the flow through the cabinet walls is left | Surfaces at an angle to the grid become steps of one cell (about 12 mm inside, 10 to 30 mm outside) |
+| Air next to a surface | Stokes' laminar layer, or a turbulent layer above a layer Reynolds number of 550 | Laminar one satisfies the equation of motion | Turbulent one uses fits quoted from memory. Outside the ports only the slowing is included, not the lead in time |
+| Eddies | 24 random plane waves with the k^(−5/3) spectrum down to 1/32 of the largest, as the curl of a potential that vanishes at surfaces | Strength, incompressibility, two-thirds law, no flow through walls | Examples with realistic statistics, not a prediction |
+| Strength of the eddies | Receives the energy the rings lose; decays at ½u³/L and spreads with the matching eddy viscosity | Energy passed on exactly; decay against its equation | Rings lose strength over eight mouth radii of travel, **our own rough allowance** |
+
+Not included: separation inside flares, eddies shed by edges and objects, and any effect of turbulence on the port flow. None of it has been compared with a measured flow.
+A full flow solver was not used: a grid the browser can step in real time would have only about five cells across a port, and would blur the jets that the formulas resolve.
+The view takes about 7 to 12 ms per frame, as before. The grids take about 0.1 s after an edit and are left out while a slider moves.
+Tests: `tests/Airflow.test.cjs` and the airflow tests in `tests/PortPlacementViewer.test.cjs`.
 
 ### Compared with published measurements
 
@@ -78,9 +102,10 @@ Those finite-element runs were done once and are not part of the test files. Fla
 | Dayton RST28A-4 and ND13FA-4 tweeters, same method | Fs; Qms; Qes | Within 2.1%; **+15% and −5%; +31% and +10%**. Their peaks are low, which leaves Q poorly determined |
 | Same package: level at 1 m, 2.83 V, from the maker's parameters | 80 Hz to 1 kHz | Within 1.5 dB, and nearly always too high, by about 1 dB |
 | Same | 50 Hz, 31.5 Hz | **2 dB and 5.4 dB too high** |
-
 | Seas L15RLY/P in 7 L and CA18RNX in 12.3 L, closed, maker's datasheets | Level, 63 to 250 Hz | Within 1 dB, after taking 6.0 dB off for a box in free field |
 | Same | 50 Hz; 40 and 31.5 Hz; 25 Hz | Within 0.3 dB; 0.4 to 1.2 dB too high; **2.6 and 2.9 dB too high** |
+| T. Skogberg, Technical University of Denmark (2006), figure 45: panel of 200 × 340 mm, on axis | 400 Hz to 1 kHz, two source positions | Within 1.3 dB. Panel thickness not stated, 20 mm assumed |
+| Same | 63 to 200 Hz | Measured about 1 to 2 dB more. The 1.3 m distance explains 0.6 dB at 63 Hz and about half of it at 200 Hz |
 
 For the Seas boxes, theory gives the 6.0 dB: a small box radiates into full space, this model into half space. The measured difference is 5.2 to 5.9 dB for both drivers.
 Seas's own dotted line for an infinite baffle lies 0.4 to 2.1 dB below ours. It would fit a drive of 1 W into 5.5 Ω better than the stated 2.83 V, but the sheet does not say.
@@ -106,7 +131,7 @@ Run every test with `node --test tests/*.test.cjs`.
 Requested scope that does **not** exist yet:
 
 1. Architecture: one air model for both workspaces; geometry moved out of `app.js`; unit choice in the Geometry workspace.
-2. Driver: level for a free-standing box, with the baffle step; measured response import; moving mass from an added-mass or test-box impedance curve; coil heating and power compression; nonlinear Bl(x), Cms(x), Le(x)
+2. Driver: measured response import; moving mass from an added-mass or test-box impedance curve; coil heating and power compression; nonlinear Bl(x), Cms(x), Le(x)
    from measured curves only; driver body volume and frame geometry; mixed drivers.
 3. Enclosures: bandpass and other multi-chamber boxes; isobaric; transmission lines; open baffle; itemised volume accounting
    with bracing and crossover; damping materials.

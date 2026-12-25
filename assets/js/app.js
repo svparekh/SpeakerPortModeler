@@ -1641,7 +1641,7 @@
     const U = Number.isFinite(f) ? peakFlow(state.speakers, f) : NaN, flows = m.ports.map(q => U * q.conductance / m.conductance);
     const throats = state.ports.map((p, i) => flows[i] / (throatArea(p) / 1e6)), fastest = Math.max(...throats);
     const max = Math.max(30, Math.ceil(fastest * 1.15 / 5) * 5);
-    showRoom(m, Number.isFinite(f) ? flows : null, live); setSound(m); setFlow(Number.isFinite(f) ? flows : null, f, max);
+    showRoom(m, Number.isFinite(f) ? flows : null, live); setSound(m); setFlow(Number.isFinite(f) ? flows : null, f, max, live);
     headline([['Tuning', fmt(f), 'Hz'], ['Net volume', fmt(m.volume, 2), 'L'], ['Port air speed at full excursion', fmt(fastest), 'm/s', Number.isFinite(f) ? speedKind(fastest) : ''],
     ['Tightest port clearance', tightest < 0 ? 'Overlap' : fmt(tightest), tightest < 0 || !Number.isFinite(tightest) ? '' : 'mm', !Number.isFinite(tightest) ? '' : tightest >= b.goal ? 'ok' : tightest >= b.goal / 2 ? 'warn' : 'bad']]);
     if (!Number.isFinite(f)) { note(v, 'A valid tuning estimate is required.', 'error'); return; }
@@ -1657,8 +1657,10 @@
     ['Outside flare mouth/throat', fmt(ko ** 2, 2) + '×']]);
     notes(v, 'velocity', ['Heuristic: assumes the selected cones move in phase at their entered peak excursion at the tuning frequency. Cone diameter is treated as effective piston diameter. Near tuning, cone excursion is at a minimum and port flow is set by the box resonance, so actual port velocity can be higher or lower. Use a simulation with the driver\'s Thiele/Small parameters for design limits.',
       'The 17 m/s mark is about 5% of the speed of sound, the vent limit in Small, Vented-Box Loudspeaker Systems, JAES 21 (1973). 10 m/s is a more cautious mark for quiet ports.',
-      'The Airflow view plays these results in slow motion: each port\'s flow swings between its outward and inward peak at the tuning frequency, and color shows the speed at each point. At another frequency r times the tuning, the cones keep their entered excursion and the port carries 1 / √((1 − r²)² + r²) of the cone flow, a damped box resonance scaled to match this estimate at the tuning. The results in this panel always use the tuning frequency. The view is a simplified flow model, not CFD. Air moves as a plug inside the port, spreads as potential flow beyond the mouths, and leaves a mouth as vortex rings when the stroke is long enough for its size. Walls only stop the tracers. Boundary layers, separation inside a flare and fine turbulence are not modeled.',
-      'Sources for the rings: Gharib, Rambod and Shariff, JFM 360 (1998) for the slug model and its four-diameter limit; Holman et al., AIAA Journal 43, 2110 (2005) for when an oscillating jet forms.'], velocityEquations);
+      'The Airflow view plays these results in slow motion: each port\'s flow swings between its outward and inward peak at the tuning frequency, and color shows the speed at each point. At another frequency r times the tuning, the cones keep their entered excursion and the port carries 1 / √((1 − r²)² + r²) of the cone flow, a damped box resonance scaled to match this estimate at the tuning. The results in this panel always use the tuning frequency. The view is a simplified flow model, not CFD. Air moves as a plug inside the port, spreads as potential flow beyond the mouths, and leaves a mouth as vortex rings when the stroke is long enough for its size.',
+      'Walls, ports, driver recesses and objects in the room turn the air aside, worked out on a grid of about 9,000 cells on each side of the port. A ring that meets a wall slows, spreads along it and breaks up. Air touching a surface is at rest, with a thin slower layer above it.',
+      'Turbulence is drawn as random eddies. How strong they are follows from the energy the rings lose, and they carry off, spread and die out at the usual rate for turbulence. The individual eddies are examples, not a prediction. How quickly a ring breaks up is a rough allowance. Not modeled: air separating from the wall inside a flare, eddies shed by edges and objects, and the smallest eddies. Nothing in the view changes the results in this panel.',
+      'Sources for the rings: Gharib, Rambod and Shariff, JFM 360 (1998) for the slug model and its four-diameter limit; Holman et al., AIAA Journal 43, 2110 (2005) for when an oscillating jet forms. Eddies: Fung et al., JFM 236 (1992). Turbulent wall layer: Fredsøe and Deigaard, Mechanics of Coastal Sediment Transport (1992).'], velocityEquations);
   }
   /* Persistent summary in the top bar: [label, value, unit, status]. */
   function headline(items) {
@@ -1731,12 +1733,14 @@
   }
   /* Airflow view: tracer particles carried by the calculated flow. Every port's flow swings sinusoidally, at the tuning
      frequency with the peak from the velocity results unless another frequency is chosen, replayed in slow motion. Inside a port the air moves as a plug,
-     U / A(s). Beyond each mouth it follows the potential flow of a uniform piston the size of the mouth, plus vortex
-     rings shed on each outward stroke. Lengths are mm in cabinet coordinates, times are real seconds. */
+     U / A(s), slowed next to the wall. Beyond each mouth it follows the potential flow of a uniform piston the size of the mouth, plus vortex
+     rings shed on each outward stroke. A correction from a grid turns that flow along walls and objects. The energy the rings lose becomes
+     clouds of eddies. Lengths are mm in cabinet coordinates, times are real seconds. */
+  const { wallGrid, wallLayer, layerSpeed, eddies, decay, spreading } = SPM.airflow, airViscosity = (({ viscosity, density }) => viscosity / density * 1e6)(SPM.air()); // mm²/s
   const flowTick = 1 / 60, flowCount = 4000, flowTrail = 18, flowColors = ['#3f6fe0', '#1fb2d8', '#3cc47c', '#f0bd2c', '#e5382d'];
   /* Viewing controls: slow-motion factor, frequency in Hz (null follows the tuning), number of tracers, trail points. */
   const flowSlows = [1000, 500, 300, 200, 150, 100, 75, 50], flowDefaults = { slow: 100, frequency: null, count: 2400, trail: 12 };
-  const flow = { ...flowDefaults, on: true, running: false, paused: false, tuning: NaN, phase: 0, lag: 0, last: 0, omega: 0, ducts: [], sources: [[], []], tracers: [], panel: null };
+  const flow = { ...flowDefaults, on: true, running: false, paused: false, tuning: NaN, phase: 0, lag: 0, last: 0, omega: 0, ducts: [], sources: [[], []], walls: [null, null], clouds: [[], []], seed: 0, tracers: [], panel: null };
   const flowMesh = (() => {
     // One instance per trail segment; each joins two neighboring points of the same buffer. The last point of a trail has no segment.
     const g = new THREE.InstancedBufferGeometry(), points = new THREE.InstancedInterleavedBuffer(new Float32Array(flowCount * flowTrail * 4), 4);
@@ -1788,30 +1792,43 @@
       : Array.from({ length: n }, (_, i) => [half[0] * k * Math.cos(2 * Math.PI * i / n), half[0] * k * Math.sin(2 * Math.PI * i / n)]);
     return { center, axis, normal, side, half, rect, edge, area, radius: Math.sqrt(area / Math.PI), peak, free, reach, duct, rings, full: peak, speed: 0 };
   }
-  const flowOut = [0, 0, 0], flowVelocity = [0, 0, 0];
+  const flowOut = [0, 0, 0], flowVelocity = [0, 0, 0], cornerGaps = new Float64Array(12);
   /* Potential flow of a uniform piston in a baffle, in the source's (normal, side, axis) coordinates, per unit piston
      speed: (1/2π) ∫ R/|R|³ dS over the polygon, in closed form. A free end draws from all around instead of from half
      the space, so its strength falls to one half with distance. */
   function pistonField(q, u, v, w) {
-    const far = Math.hypot(u, v, w), a = q.radius, k = q.free ? .5 + .5 / (1 + (Math.max(0, far - a) / a) ** 2) : 1;
+    const far = Math.sqrt(u * u + v * v + w * w), a = q.radius, k = q.free ? .5 + .5 / (1 + (Math.max(0, far - a) / a) ** 2) : 1;
     if (far > 6 * a) { const f = k * q.area / (2 * Math.PI * far ** 3); flowOut[0] = u * f; flowOut[1] = v * f; flowOut[2] = w * f; return; }
-    let x = 0, y = 0, angle = 0; const n = q.edge.length, depth = Math.abs(w);
+    let x = 0, y = 0, re = 1, im = 0; const n = q.edge.length, depth = Math.abs(w), ends = cornerGaps;
+    for (let i = 0; i < n; i++) { const e = q.edge[i], a1 = e[0] - u, b1 = e[1] - v; ends[i] = Math.sqrt(a1 * a1 + b1 * b1 + w * w); }
+    // The logarithm is infinite on the edge itself; the small term keeps it finite there.
+    const pull = (r1, r2, length) => (r1 + r2 + length) / (r1 + r2 - length + .002 * length);
     for (let i = 0; i < n; i++) {
-      const [u1, v1] = q.edge[i], [u2, v2] = q.edge[(i + 1) % n], du = u2 - u1, dv = v2 - v1, length = Math.hypot(du, dv);
-      const a1 = u1 - u, b1 = v1 - v, a2 = u2 - u, b2 = v2 - v, r1 = Math.hypot(a1, b1, w), r2 = Math.hypot(a2, b2, w);
-      // The logarithm is infinite on the edge itself; the small term keeps it finite there.
-      const pull = Math.log((r1 + r2 + length) / (r1 + r2 - length + .002 * length)) / length; x += dv * pull; y -= du * pull;
-      // Solid angle of the triangle from the center to this edge.
-      angle += 2 * Math.atan2(depth * (u1 * v2 - u2 * v1), far * r1 * r2 + (w * w - u * a1 - v * b1) * r2 + (w * w - u * a2 - v * b2) * r1 + (a1 * a2 + b1 * b2 + w * w) * far);
+      const j = i + 1 === n ? 0 : i + 1, e = q.edge[i], g = q.edge[j], u1 = e[0], v1 = e[1], u2 = g[0], v2 = g[1], a1 = u1 - u, b1 = v1 - v, a2 = u2 - u, b2 = v2 - v, r1 = ends[i], r2 = ends[j];
+      // Opposite edges are parallel and equally long, so they share one logarithm.
+      if (i < n / 2) {
+        const o = i + n / 2, du = u2 - u1, dv = v2 - v1, length = Math.sqrt(du * du + dv * dv), both = Math.log(pull(r1, r2, length) / pull(ends[o], ends[(o + 1) % n], length)) / length; x += dv * both; y -= du * both;
+      }
+      // Half the solid angle of the triangle from the center to this edge is the angle of c + is; multiplying those adds the angles.
+      const s = depth * (u1 * v2 - u2 * v1), c = far * r1 * r2 + (w * w - u * a1 - v * b1) * r2 + (w * w - u * a2 - v * b2) * r1 + (a1 * a2 + b1 * b2 + w * w) * far, old = re; re = old * c - im * s; im = old * s + im * c;
+      const size = Math.abs(re) + Math.abs(im) || 1; re /= size; im /= size;
     }
+    let angle = Math.atan2(im, re); if (angle < -1) angle += 2 * Math.PI; angle *= 2; // the whole is between 0 and 2π; rounding can turn π into −π
     const f = k / (2 * Math.PI); flowOut[0] = x * f; flowOut[1] = y * f; flowOut[2] = Math.sign(w) * angle * f;
   }
   /* Vortex rings follow the slug model: circulation ½∫v² dt over the outward stroke, up to a stroke of four mouth
      diameters, and √2 times the mouth radius once formed, which conserves the momentum of the expelled air. */
   const ringCore = .2, ringSpeed = (Math.log(8 / ringCore) - .25) / (4 * Math.PI);
-  function ringScale(q, ring) { return 1 + (Math.SQRT2 - 1) * Math.min(1, ring.stroke / (2 * q.radius)); }
+  function ringScale(q, ring) { return (1 + (Math.SQRT2 - 1) * Math.min(1, ring.stroke / (2 * q.radius))) * ring.grow; }
+  /* Kinetic energy of a ring per unit air density, for the same core as its speed. */
+  function ringEnergy(q, ring) { return (Math.log(8 / ringCore) - 1.75) / 2 * ring.circulation ** 2 * ringScale(q, ring) * q.radius; }
+  function ringCenter(q, ring) { return q.center.clone().addScaledVector(q.normal, ring.u).addScaledVector(q.side, ring.v).addScaledVector(q.axis, ring.w); }
   function ringField(q, ring, u, v, w) {
-    const k = ringScale(q, ring), core = (ringCore * k * q.radius) ** 2, n = q.edge.length, z = w - ring.w, strength = ring.circulation * clamp(Math.min((q.reach - ring.w) / q.radius, 1 - ring.w / (16 * q.radius)), 0, 1) / (4 * Math.PI);
+    const k = ringScale(q, ring), core = (ringCore * k * q.radius) ** 2, n = q.edge.length, z = w - ring.w, strength = ring.circulation / (4 * Math.PI); u -= ring.u; v -= ring.v;
+    const far = Math.sqrt(u * u + v * v + z * z);
+    if (far > 6 * k * q.radius) { // a dipole of the same momentum
+      const f = strength * q.area * k * k / far ** 3, g = 3 * f * z / far ** 2; flowOut[0] = u * g; flowOut[1] = v * g; flowOut[2] = z * g - f; return;
+    }
     let x = 0, y = 0, axial = 0;
     for (let i = 0; i < n; i++) {
       const e = q.edge[i], f = q.edge[(i + 1) % n], a1 = u - e[0] * k, b1 = v - e[1] * k, a2 = u - f[0] * k, b2 = v - f[1] * k, du = a1 - a2, dv = b1 - b2;
@@ -1821,9 +1838,9 @@
     }
     flowOut[0] = x * strength; flowOut[1] = y * strength; flowOut[2] = axial * strength;
   }
-  /* Air velocity in mm/s at a point outside the cabinet (region 0) or inside it (region 1). */
+  /* Air velocity in mm/s at a point outside the cabinet (region 0) or inside it (region 1), without the eddies. */
   function flowAt(region, x, y, z) {
-    const total = flowVelocity; total[0] = total[1] = total[2] = 0;
+    const total = flowVelocity, walls = flow.walls[region]; if (walls) walls.grid.sample(walls.now, x, y, z, total); else total[0] = total[1] = total[2] = 0;
     for (const q of flow.sources[region]) {
       const { center: c, normal: e, side: f, axis: g } = q, dx = x - c.x, dy = y - c.y, dz = z - c.z;
       const u = dx * e.x + dy * e.y + dz * e.z, v = dx * f.x + dy * f.y + dz * f.z, w = dx * g.x + dy * g.y + dz * g.z;
@@ -1837,26 +1854,147 @@
     return total;
   }
   /* Grows a ring at the mouth while air leaves it. When the stroke ends the ring travels on at its own speed, unless
-     the returning stroke pulls it back in. Its effect fades to nothing over eight mouth
-     diameters, a rough allowance for turbulence. */
-  function stepRings(q, dt) {
+     the returning stroke pulls it back in. Walls slow it, widen it and push it aside. A ring loses its strength over eight mouth
+     radii of its own travel, a rough allowance for breaking up; the energy goes into its cloud of eddies. */
+  function stepRings(q, region, dt) {
+    const drop = (ring, into) => {
+      const energy = ringEnergy(q, ring) + ring.cloud.energy; ring.cloud.ring = null;
+      if (into) { q.duct.eddies += energy / (q.duct.area * q.duct.L); ring.cloud.energy = 0; } else ring.cloud.energy = energy;
+    };
     if (q.speed > 0) {
       if (!q.rings[0]?.forming) {
         // Rings the return stroke moved back from where they formed have been drawn in again.
-        q.rings = q.rings.filter(ring => ring.w > ring.stroke / 2); q.rings.unshift({ forming: true, w: 0, stroke: 0, circulation: 0 });
+        q.rings = q.rings.filter(ring => ring.w > ring.stroke / 2 || drop(ring, true));
+        const cloud = { energy: 0, size: 0, clock: 0, seed: ++flow.seed % 1000, x: 0, y: 0, z: 0 }, ring = { forming: true, u: 0, v: 0, w: 0, stroke: 0, circulation: 0, grow: 1, cloud }; cloud.ring = ring;
+        q.rings.unshift(ring); flow.clouds[region].push(cloud);
       }
-      const ring = q.rings[0]; ring.stroke += q.speed * dt; ring.w = ring.stroke / 2;
+      const ring = q.rings[0]; ring.stroke += q.speed * dt; ring.w = Math.min(ring.stroke / 2, .8 * q.reach);
       if (ring.stroke < 8 * q.radius) ring.circulation += q.speed ** 2 / 2 * dt;
+      ring.cloud.energy += q.duct.eddies * q.speed * q.area * dt; // eddies leaving the port
     } else if (q.rings[0]) q.rings[0].forming = false;
     for (const ring of q.rings) {
-      if (ring.forming) continue;
-      const k = ringScale(q, ring), own = ringSpeed * ring.circulation / (k * q.radius) * dt; pistonField(q, k * q.half[0], 0, ring.w);
-      ring.w += own + flowOut[2] * q.speed * dt;
+      const k = ringScale(q, ring), own = ringSpeed * ring.circulation / (k * q.radius) * dt, before = ringEnergy(q, ring); ring.circulation *= Math.exp(-own / (8 * q.radius)); ring.cloud.energy += before - ringEnergy(q, ring);
+      if (!ring.forming) {
+        pistonField(q, k * q.half[0], 0, ring.w); ring.w += own + flowOut[2] * q.speed * dt;
+        const walls = flow.walls[region]; if (walls) {
+          const c = ringCenter(q, ring), n = q.edge.length, move = [0, 0, 0]; let wider = 0;
+          for (const [eu, ev] of q.edge) {
+            const [x, y, z] = ['x', 'y', 'z'].map(i => c[i] + k * (eu * q.normal[i] + ev * q.side[i])), out = walls.grid.sample(walls.now, x, y, z, flowVelocity);
+            const along = [q.normal, q.side, q.axis].map(e => out[0] * e.x + out[1] * e.y + out[2] * e.z); along.forEach((x, i) => move[i] += x / n * dt); wider += (along[0] * eu + along[1] * ev) / Math.hypot(eu, ev) / n * dt;
+          }
+          ring.u += move[0]; ring.v += move[1]; ring.w = Math.min(ring.w + move[2], q.reach); ring.grow = Math.max(.5, ring.grow + wider * ring.grow / (k * q.radius));
+        }
+      }
+      const c = ringCenter(q, ring), cloud = ring.cloud; cloud.x = c.x; cloud.y = c.y; cloud.z = c.z; cloud.size = Math.max(cloud.size, k * q.radius);
     }
-    q.rings = q.rings.filter(ring => ring.forming || (ring.w > 0 && ring.w < Math.min(q.reach, 16 * q.radius)));
+    // One spread to twice its width against a wall breaks up.
+    q.rings = q.rings.filter(ring => ring.forming || (ring.w > 0 && ring.w < 16 * q.radius && ring.grow < 2) || drop(ring, ring.w <= 0));
   }
-  /* Rebuilds the flow for the current geometry and results. flows are the peak port flows in m³/s, or null without a tuning. */
-  function setFlow(flows, frequency, top) {
+  /* Clouds of eddies: a round patch of turbulence around each ring. At distance r its speed is (1 − r²/5)² of that in the middle, in units of the ring's
+     size; cloudVolume and cloudWidth are the volume integral and the variance along an axis of the energy, its square. It spreads, dies out, and drifts with
+     the air once its ring is gone. energy is per unit air density, in mm⁵/s². */
+  const cloudVolume = 5.190, cloudWidth = .3846, faint = 100; // eddies under 10 cm/s are left out
+  function stepClouds(region, dt) {
+    const loose = [];
+    flow.clouds[region] = flow.clouds[region].filter(c => {
+      // Old clouds that lie over each other count as one with their energy together.
+      if (!c.ring) {
+        const o = loose.find(o => Math.hypot(c.x - o.x, c.y - o.y, c.z - o.z) < .5 * o.size), all = o && o.energy + c.energy;
+        if (all) { for (const k of ['x', 'y', 'z', 'size']) o[k] += (c[k] - o[k]) * c.energy / all; o.energy = all; return false; }
+        loose.push(c);
+      }
+      const k = c.energy / (cloudVolume * c.size ** 3);
+      c.energy *= k ? decay(k, c.size, dt) / k : 1; c.speed = Math.sqrt(2 * k / 3); c.clock += c.speed / c.size * dt;
+      c.size = Math.sqrt(c.size ** 2 + 2 * spreading(k, c.size) * dt / cloudWidth);
+      if (!c.ring) { const [a, b, d] = flowAt(region, c.x, c.y, c.z); c.x += a * dt; c.y += b * dt; c.z += d * dt; keepIn(region, c); }
+      return c.ring || c.speed > faint;
+    });
+  }
+  /* The eddies' velocity at a point, in mm/s. gap is the distance to the nearest surface when wallOut already holds its direction. Their potential falls to zero at a surface, so they never blow through it. */
+  const eddyOut = [0, 0, 0, 0, 0, 0], wallOut = [0, 0, 0, 0], eddyVelocity = [0, 0, 0];
+  function eddiesAt(region, x, y, z, gap = NaN) {
+    const total = eddyVelocity; total[0] = total[1] = total[2] = 0;
+    for (const c of flow.clouds[region]) {
+      const R = c.size, a = (x - c.x) / R, b = (y - c.y) / R, d = (z - c.z) / R, far = a * a + b * b + d * d; if (far > 5 || !(c.speed > faint)) continue;
+      if (gap !== gap) gap = wallDistance(region, x, y, z, wallOut);
+      const near = clamp(gap / Math.min(.3 * R, wallReach), 0, 1), ramp = near * near * (3 - 2 * near), part = 1 - far / 5, g = part * part, fall = .8 * part, rise = 6 * near * (1 - near) * R / Math.min(.3 * R, wallReach), amount = c.speed * g * ramp;
+      eddies(a, b, d, c.clock, c.seed, eddyOut); const [u, v, w, p, q, r] = eddyOut;
+      // ∇ of the strength g · ramp, which adds ∇ × potential.
+      const i = c.speed * (g * rise * wallOut[0] - ramp * fall * a), j = c.speed * (g * rise * wallOut[1] - ramp * fall * b), k = c.speed * (g * rise * wallOut[2] - ramp * fall * d);
+      total[0] += amount * u + j * r - k * q; total[1] += amount * v + k * p - i * r; total[2] += amount * w + i * q - j * p;
+    }
+    return total;
+  }
+  /* Distance to the nearest surface and, in out, its direction of increase. Anything beyond wallReach counts as that far. Ports count by their wall, so an
+     open mouth is not a surface. */
+  const wallReach = 40;
+  function wallDistance(region, x, y, z, out) {
+    let best = wallReach; out[0] = out[1] = out[2] = 0; const near = (d, a, b, c) => { if (d < best) { best = d; out[0] = a; out[1] = b; out[2] = c; } };
+    if (region) { const { min, max } = flow.inside; near(x - min.x, 1, 0, 0); near(max.x - x, -1, 0, 0); near(y - min.y, 0, 1, 0); near(max.y - y, 0, -1, 0); near(z - min.z, 0, 0, 1); near(max.z - z, 0, 0, -1); }
+    else {
+      const face = z - state.box.d; let inMouth = false;
+      for (const q of flow.sources[0]) if (!q.free) { const u = x - q.center.x, v = y - q.center.y, a = u * q.normal.x + v * q.normal.y, b = u * q.side.x + v * q.side.y; if (q.rect ? Math.abs(a) < q.half[0] && Math.abs(b) < q.half[1] : Math.hypot(a, b) < q.half[0]) inMouth = true; }
+      if (!inMouth) near(face, 0, 0, 1);
+      if (state.room.on) {
+        const r = state.room, q = toRoom({ x, y, z }), a = r.turn * Math.PI / 180, cos = Math.cos(a), sin = Math.sin(a), turned = (d, i, j, k) => near(d, i * cos - k * sin, j, -i * sin - k * cos);
+        turned(q.x, 1, 0, 0); turned(r.w - q.x, -1, 0, 0); turned(q.z, 0, 0, 1); turned(r.l - q.z, 0, 0, -1); turned(q.y, 0, 1, 0); turned(r.h - q.y, 0, -1, 0);
+        for (const f of state.furniture) {
+          const { lo, hi } = itemBounds(f), [i, j, k] = [q.x, q.y, q.z].map((v, n) => v - clamp(v, lo[n], hi[n])), d = Math.hypot(i, j, k); if (d) turned(d, i / d, j / d, k / d);
+        }
+      }
+    }
+    for (const d of flow.ducts) if (x > d.near.min.x && x < d.near.max.x && y > d.near.min.y && y < d.near.max.y && z > d.near.min.z && z < d.near.max.z) for (const { p, t, normal: e, side: f, half } of d.body) {
+      const i = x - p.x, j = y - p.y, k = z - p.z, w = i * t.x + j * t.y + k * t.z; if (Math.abs(w) > d.slab / 2 + best) continue;
+      const u = i * e.x + j * e.y + k * e.z, v = i * f.x + j * f.y + k * f.z, along = Math.sign(w) * Math.max(0, Math.abs(w) - d.slab / 2); let a, b;
+      if (isRect(d.p)) {
+        a = Math.sign(u) * Math.max(0, Math.abs(u) - half[0]); b = Math.sign(v) * Math.max(0, Math.abs(v) - half[1]);
+        if (!a && !b) { if (half[0] - Math.abs(u) < half[1] - Math.abs(v)) a = Math.abs(u) * Math.sign(u) - half[0] * Math.sign(u); else b = Math.abs(v) * Math.sign(v) - half[1] * Math.sign(v); }
+      } else { const r = Math.hypot(u, v) || 1e-9; a = u * (1 - half[0] / r); b = v * (1 - half[0] / r); }
+      const gap = Math.hypot(a, b, along); if (gap < best && gap) near(gap, (a * e.x + b * f.x + along * t.x) / gap, (a * e.y + b * f.y + along * t.y) / gap, (a * e.z + b * f.z + along * t.z) / gap);
+    }
+    return best;
+  }
+  /* The grids that turn the flow along the walls: the air in the cabinet, and the air around the outside mouths. Each holds the correction for the full port
+     flow, for the full cone flow, and for the rings as they are now. */
+  function buildWalls(region) {
+    const sources = flow.sources[region], b = state.box, r = state.room, keys = ['x', 'y', 'z']; let min, max, closed = keys.map(() => [true, true]);
+    if (region) { min = keys.map(k => flow.inside.min[k]); max = keys.map(k => flow.inside.max[k]); }
+    else {
+      const E = 8 * Math.max(...sources.map(q => q.radius)); min = keys.map(k => Math.min(...sources.map(q => q.center[k])) - E); max = keys.map(k => Math.max(...sources.map(q => q.center[k])) + E);
+      closed = keys.map(() => [false, false]); min[2] = b.d; closed[2][0] = true;
+      if (r.on) {
+        const corners = [0, r.w].flatMap(x => [0, r.h].flatMap(y => [0, r.l].map(z => fromRoom({ x, y, z }))));
+        keys.forEach((k, i) => { const lo = Math.min(...corners.map(c => c[k])), hi = Math.max(...corners.map(c => c[k])); if (lo > min[i]) { min[i] = lo; closed[i][0] = true; } if (hi < max[i]) { max[i] = hi; closed[i][1] = true; } });
+      }
+    }
+    const size = min.map((m, i) => max[i] - m), h = Math.cbrt(size[0] * size[1] * size[2] / 9000), cells = size.map(x => clamp(Math.round(x / h), 4, 60));
+    const grid = wallGrid({ min, max, cells, closed, solid: (x, y, z) => !flowOpen(region, { x, y, z }) }), step = Math.max(...grid.h);
+    // Air passes freely through the openings themselves; everywhere else on a surface the correction cancels the flow through it.
+    const local = (q, [x, y, z]) => { const a = x - q.center.x, c = y - q.center.y, d = z - q.center.z; return [q.normal, q.side, q.axis].map(e => a * e.x + c * e.y + d * e.z); };
+    const mouths = grid.faces.map(f => sources.find(q => { const [u, v, w] = local(q, f.at); return Math.abs(w) < .75 * step && (q.rect ? Math.abs(u) < q.half[0] && Math.abs(v) < q.half[1] : Math.hypot(u, v) < q.half[0]); }));
+    const through = (q, f) => flowOut[0] * q.normal[keys[f.axis]] + flowOut[1] * q.side[keys[f.axis]] + flowOut[2] * q.axis[keys[f.axis]];
+    const steady = list => {
+      const field = grid.field(); if (list.length) grid.solve(field, grid.faces.map((f, i) => list.reduce((sum, q) => { if (mouths[i] === q) return sum; pistonField(q, ...local(q, f.at)); return sum - through(q, f) * q.full / q.area; }, 0)), 150);
+      return field.faces;
+    };
+    return { grid, ports: steady(sources.filter(q => q.duct)), cones: steady(sources.filter(q => !q.duct)), rings: grid.field(), local, mouths, through, now: grid.empty(), calm: true };
+  }
+  /* Updates the correction for the current speeds and rings. Rings move little in a tick, so a few sweeps every other tick keep up with them. */
+  function stepWalls(region, swing) {
+    const walls = flow.walls[region]; if (!walls) return;
+    const { grid, ports, cones, rings, now } = walls, r = (flow.frequency ?? flow.tuning) / flow.tuning, share = r / Math.hypot(1 - r * r, r) * swing, back = r * swing, moving = flow.sources[region].filter(q => q.rings.length);
+    if ((moving.length || !walls.calm) && (walls.turn = !walls.turn)) {
+      grid.solve(rings, grid.faces.map((f, i) => {
+        if (walls.mouths[i]) return 0; let sum = 0;
+        for (const q of moving) { const at = walls.local(q, f.at); for (const ring of q.rings) { ringField(q, ring, ...at); sum -= walls.through(q, f); } }
+        return sum;
+      }), 6); walls.calm = !moving.length;
+    }
+    for (let a = 0; a < 3; a++) { const to = now[a], p = ports[a], c = cones[a], m = rings.faces[a]; for (let i = 0; i < to.length; i++) to[i] = share * p[i] + back * c[i] + m[i]; }
+  }
+  /* Rebuilds the flow for the current geometry and results. flows are the peak port flows in m³/s, or null without a tuning.
+     During a live edit the flow around walls waits for the final value. */
+  function setFlow(flows, frequency, top, live) {
     const old = flow.sources, panel = flow.panel, moving = !!flows && flows.every(U => U > 0);
     $('flowLegend').hidden = !flow.on; flow.running = flowMesh.visible = flow.on && moving; if (!flow.on) return;
     panel.body.hidden = !moving; panel.warning.hidden = moving;
@@ -1866,10 +2004,11 @@
     flow.ducts = state.ports.map((p, i) => {
       const L = portLength(p), n = 40; return {
         // A mouth recessed into the back continues straight to the outer face.
-        p, L, start: Math.min(0, p.shift), area: throatArea(p), full: flows[i] * 1e9, peak: flows[i] * 1e9, slab: L / n,
+        p, L, start: Math.min(0, p.shift), area: throatArea(p), full: flows[i] * 1e9, peak: flows[i] * 1e9, slab: L / n, eddies: old[0].find(q => q.duct.p === p)?.duct.eddies ?? 0, clock: 0, travel: 0,
         body: Array.from({ length: n + 1 }, (_, j) => { const s = L * j / n, q = pathAt(s, p); return { ...q, ...sectionFrame(q, s, p) }; })
       };
     });
+    for (const d of flow.ducts) { d.box = new THREE.Box3(); for (const { p, half } of d.body) d.box.expandByPoint(p.clone().addScalar(Math.hypot(...half))).expandByPoint(p.clone().addScalar(-Math.hypot(...half))); d.near = d.box.clone().expandByScalar(wallReach); }
     const mouth = (d, i, inner) => {
       const s = inner ? d.L : 0, q = pathAt(s, d.p), axis = inner ? q.t : q.t.clone().negate(); if (!inner) q.p.addScaledVector(axis, -d.start);
       const reach = inner ? Math.min(...['x', 'y', 'z'].map(k => Math.abs(axis[k]) < 1e-9 ? Infinity : ((axis[k] > 0 ? inside.max : inside.min)[k] - q.p[k]) / axis[k])) : state.room.on ? mouthGap(d.p) + d.start : Infinity;
@@ -1882,6 +2021,7 @@
       return flowSource(new THREE.Vector3(s.x, s.h, Math.max(b.t, depth)), new THREE.Vector3(0, 0, 1), { ...axes, half: [r, r] }, false, peakFlow([s], frequency) * 1e9, false, Infinity, null);
     });
     flow.sources = [flow.ducts.map((d, i) => mouth(d, i, false)), [...flow.ducts.map((d, i) => mouth(d, i, true)), ...backs]];
+    flow.walls = [0, 1].map(region => live ? null : buildWalls(region));
     // Tracers keep their place through edits unless their port is gone or the edit put them inside something.
     for (const t of flow.tracers) if (t.duct) { t.duct = flow.ducts.find(d => d.p === t.duct.p); if (!t.duct || t.s > t.duct.L || t.s < t.duct.start) t.life = 0; } else if (t.life && !flowOpen(t.region, t)) t.life = 0;
     panel.scale.replaceChildren();
@@ -1935,10 +2075,16 @@
   function flowOpen(region, at) {
     if (region ? !flow.inside.containsPoint(at) || state.speakers.some(s => s.recess && speakerDistance(at, s) < 0)
       : at.z < state.box.d || (state.room.on && (Math.min(...Object.values(wallGaps(at))) < 0 || itemAt(toRoom(at))))) return false;
-    return !flow.ducts.some(d => d.body.some(({ p, t, normal: e, side: f, half }) => {
-      const x = at.x - p.x, y = at.y - p.y, z = at.z - p.z;
-      return Math.abs(x * t.x + y * t.y + z * t.z) <= d.slab / 2 + .01 && Math.abs(x * e.x + y * e.y + z * e.z) < half[0] && Math.abs(x * f.x + y * f.y + z * f.z) < half[1];
-    }));
+    return !flow.ducts.some(d => inPipe(d, at, 0));
+  }
+  /* True inside a port, its wall included, leaving out a number of sections at each end. */
+  function inPipe(d, at, ends) {
+    const { min, max } = d.box; if (at.x < min.x || at.x > max.x || at.y < min.y || at.y > max.y || at.z < min.z || at.z > max.z) return false;
+    for (let j = ends; j < d.body.length - ends; j++) {
+      const { p, t, normal: e, side: f, half } = d.body[j], x = at.x - p.x, y = at.y - p.y, z = at.z - p.z; if (Math.abs(x * t.x + y * t.y + z * t.z) > d.slab / 2 + .01) continue;
+      const u = Math.abs(x * e.x + y * e.y + z * e.z) / half[0], v = Math.abs(x * f.x + y * f.y + z * f.z) / half[1]; if (isRect(d.p) ? u < 1 && v < 1 : u * u + v * v < 1) return true;
+    }
+    return false;
   }
   function placeTracer(t) {
     const pick = list => list[Math.floor(Math.random() * list.length)], place = Math.random();
@@ -1956,39 +2102,60 @@
     if (isRect(t.duct.p)) { t.u = 2 * Math.random() - 1; t.v = 2 * Math.random() - 1; }
     else { const r = Math.sqrt(Math.random()), a = 2 * Math.PI * Math.random(); t.u = r * Math.cos(a); t.v = r * Math.sin(a); }
   }
-  /* Moves one tracer by dt seconds (midpoint rule) and returns its speed in mm/s. */
+  /* Moves one tracer by dt seconds (midpoint rule, eddies in one step) and returns its speed in mm/s. */
   function stepTracer(t, dt, swing) {
     const d = t.duct;
     if (d) {
-      const speed = s => -d.peak * swing / (d.area * (radiusAt(clamp(s, 0, d.L), d.p) / d.p.r) ** 2), v = speed(t.s + speed(t.s) * dt / 2);
+      const s0 = clamp(t.s, 0, d.L), m = radiusAt(s0, d.p) / d.p.r, peak = d.peak / (d.area * m * m), rect = isRect(d.p), [hx, hy] = sectionHalf(s0, d.p, false), wide = d.p.dir === 'Up' || d.p.dir === 'Down' ? [hx, hy] : [hy, hx];
+      const y = rect ? Math.min((1 - Math.abs(t.u)) * wide[0], (1 - Math.abs(t.v)) * wide[1]) : (1 - Math.hypot(t.u, t.v)) * wide[0], layer = wallLayer(peak, flow.omega, airViscosity);
+      // Next to the wall the flow is slower and ahead in time.
+      const pace = y > 12 * layer.thickness ? swing : layerSpeed(layer, y, Math.atan2(swing, Math.cos(flow.phase)));
+      const speed = s => -d.peak * pace / (d.area * (radiusAt(clamp(s, 0, d.L), d.p) / d.p.r) ** 2), v = speed(t.s + speed(t.s) * dt / 2);
       t.s += v * dt;
+      const R = Math.sqrt(d.area / Math.PI), rough = Math.hypot(Math.sqrt(2 * d.eddies / 3), layer.friction * Math.exp(-((y / layer.thickness) ** 2))); let across = 0;
+      if (rough > faint) {
+        eddies(t.u * wide[0] / R, t.v * wide[1] / R, (t.s + d.travel) / R, d.clock, 0, eddyOut); const near = clamp(y / (.3 * R), 0, 1), k = rough * near * near * (3 - 2 * near) * dt;
+        t.u = clamp(t.u + eddyOut[0] * k / wide[0], -1, 1); t.v = clamp(t.v + eddyOut[1] * k / wide[1], -1, 1); t.s += eddyOut[2] * k; across = k / dt * Math.hypot(eddyOut[0], eddyOut[1], eddyOut[2]);
+        if (!rect) { const r = Math.hypot(t.u, t.v); if (r > 1) { t.u /= r; t.v /= r; } }
+      }
       const s = clamp(t.s, 0, d.L), q = pathAt(s, d.p), { normal, side, half } = sectionFrame(q, s, d.p, false);
       q.p.addScaledVector(normal, t.u * half[0]).addScaledVector(side, t.v * half[1]).addScaledVector(q.t, t.s - s); t.x = q.p.x; t.y = q.p.y; t.z = q.p.z;
       if (t.s > d.L || t.s < d.start) { t.region = t.s > s ? 1 : 0; t.duct = null; }
-      return Math.abs(v);
+      return Math.hypot(v, across);
     }
-    const from = [t.x, t.y, t.z]; let [a, b, c] = flowAt(t.region, t.x, t.y, t.z);[a, b, c] = flowAt(t.region, t.x + a * dt / 2, t.y + b * dt / 2, t.z + c * dt / 2);
+    const from = [t.x, t.y, t.z]; let [a, b, c] = flowAt(t.region, t.x, t.y, t.z), y = NaN;
+    if (Math.hypot(a, b, c) * dt > .3) [a, b, c] = flowAt(t.region, t.x + a * dt / 2, t.y + b * dt / 2, t.z + c * dt / 2); // mm; shorter steps need no midpoint
+    const fast = Math.hypot(a, b, c);
+    if (fast > 50) { // air on a surface stays at rest
+      const layer = wallLayer(fast, flow.omega, airViscosity); y = wallDistance(t.region, ...from, wallOut); const slow = y < 5 * layer.thickness ? (layer.turbulent ? Math.min(1, y / layer.thickness) ** (1 / 7) : 1 - Math.exp(-y / layer.thickness)) : 1; a *= slow; b *= slow; c *= slow;
+    }
+    const rough = eddiesAt(t.region, ...from, y); a += rough[0]; b += rough[1]; c += rough[2];
     t.x += a * dt; t.y += b * dt; t.z += c * dt;
     for (const q of flow.sources[t.region]) if (q.duct) {
       const x = t.x - q.center.x, y = t.y - q.center.y, z = t.z - q.center.z, w = x * q.axis.x + y * q.axis.y + z * q.axis.z; if (w > 0 || w < -Math.min(q.radius, q.duct.L)) continue;
+      // Only through the opening, not through the side of the pipe.
+      if ((from[0] - q.center.x) * q.axis.x + (from[1] - q.center.y) * q.axis.y + (from[2] - q.center.z) * q.axis.z < -1e-6) continue;
       const u = (x * q.normal.x + y * q.normal.y + z * q.normal.z) / q.half[0], v = (x * q.side.x + y * q.side.y + z * q.side.z) / q.half[1];
       if (q.rect ? Math.max(Math.abs(u), Math.abs(v)) < 1 : Math.hypot(u, v) < 1) { t.duct = q.duct; t.u = u; t.v = v; t.s = t.region ? q.duct.L + w : q.duct.start - w; return Math.hypot(a, b, c); }
     }
-    // Walls stop the part of the motion that would cross them.
-    if (t.region) for (const k of ['x', 'y', 'z']) t[k] = clamp(t[k], flow.inside.min[k], flow.inside.max[k]);
-    else {
-      const { w, h } = state.box, r = state.room; if (Math.abs(t.x) < w / 2 && t.y > 0 && t.y < h) t.z = Math.max(t.z, state.box.d);
-      if (r.on) {
-        const q = toRoom(t); Object.assign(t, fromRoom({ x: clamp(q.x, 0, r.w), y: clamp(q.y, 0, r.h), z: clamp(q.z, 0, r.l) })); if (itemAt(toRoom(t))) [t.x, t.y, t.z] = from;
-      }
-    }
+    if (keepIn(t.region, t)) [t.x, t.y, t.z] = from;
     return Math.hypot(a, b, c);
+  }
+  /* Keeps a point on the open side of the walls. The flow already turns along them; this takes up what the grid leaves. True when it is inside an object. */
+  function keepIn(region, t) {
+    if (region) { for (const k of ['x', 'y', 'z']) t[k] = clamp(t[k], flow.inside.min[k], flow.inside.max[k]); if (state.speakers.some(s => s.recess && t.z < s.depth && Math.hypot(t.x - s.x, t.y - s.h) < speakerRadius(s, t.z))) return true; }
+    for (const d of flow.ducts) if (inPipe(d, t, 1)) return true;
+    if (region) return false;
+    const { w, h } = state.box, r = state.room; if (Math.abs(t.x) < w / 2 && t.y > 0 && t.y < h) t.z = Math.max(t.z, state.box.d);
+    if (!r.on) return false;
+    const q = toRoom(t); Object.assign(t, fromRoom({ x: clamp(q.x, 0, r.w), y: clamp(q.y, 0, r.h), z: clamp(q.z, 0, r.l) })); return !!itemAt(toRoom(t));
   }
   /* Advances the view by one tick. A tick of 0 only fits the tracers to an edit made while paused. */
   function stepFlow(tick = flowTick) {
     const dt = tick / flow.slow, points = flowMesh.geometry.getAttribute('head').data, data = points.array;
     flow.phase = (flow.phase + flow.omega * dt) % (2 * Math.PI); const swing = Math.sin(flow.phase);
-    for (const region of flow.sources) for (const q of region) { q.speed = q.peak * swing / q.area; if (q.duct) stepRings(q, dt); }
+    flow.sources.forEach((sources, region) => { for (const q of sources) { q.speed = q.peak * swing / q.area; if (q.duct) stepRings(q, region, dt); } stepWalls(region, swing); stepClouds(region, dt); });
+    for (const d of flow.ducts) { const R = Math.sqrt(d.area / Math.PI); d.travel += d.peak * swing / d.area * dt; d.clock += Math.sqrt(2 * d.eddies / 3) / R * dt; d.eddies = decay(d.eddies, R, dt); }
     data.copyWithin(4, 0, data.length - 4);
     flow.tracers.forEach((t, i) => {
       if (t.spent >= t.life) placeTracer(t);
@@ -2261,7 +2428,7 @@
   /* Workspaces share one build. The hidden one does no drawing or solving. */
   let workspace = 'Geometry';
   const response = SPM.simulation.createView({ $, node, note, notes, table, pill, button, clear, fmt, download, message, conform, math: { mi, mn, mo, word, frac, sub, sup, mrow, paren } },
-    () => ({ simulation: state.simulation, geometry: { size: state.mesh ? null : { w: (state.box.w - 2 * state.box.t) / 1000, h: (state.box.h - 2 * state.box.t) / 1000, d: (state.box.d - 2 * state.box.t) / 1000 }, thickness: state.box.t / 1000, volume: calculate().volume / 1000, ducts: state.ports.map(duct), names: state.ports.map(p => p.name) } }), () => response.update());
+    () => ({ simulation: state.simulation, geometry: { outside: state.mesh ? null : { w: state.box.w / 1000, h: state.box.h / 1000, d: state.box.d / 1000 }, drivers: (state.speakers.some(s => s.active) ? state.speakers.filter(s => s.active) : state.speakers).map(s => [s.x / 1000, (s.h - state.box.h / 2) / 1000]), mouths: state.ports.map(p => { const at = rearOpening(p) || { x: p.x, y: p.h }; return [at.x / 1000, (at.y - state.box.h / 2) / 1000]; }), size: state.mesh ? null : { w: (state.box.w - 2 * state.box.t) / 1000, h: (state.box.h - 2 * state.box.t) / 1000, d: (state.box.d - 2 * state.box.t) / 1000 }, thickness: state.box.t / 1000, volume: calculate().volume / 1000, ducts: state.ports.map(duct), names: state.ports.map(p => p.name) } }), () => response.update());
   function buildWorkspaces() {
     const bar = $('workspaces'), names = ['Geometry', 'Response'];
     const buttons = names.map(name => button(bar, name, () => {

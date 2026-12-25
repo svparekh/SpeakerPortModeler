@@ -3,7 +3,7 @@
 (function (root) {
   'use strict';
   const defaults = () => ({
-    kind: 'Ported', count: 1, series: 1, voltage: 2.83, sourceResistance: 0, compliance: 1, ql: 7, qa: null, qp: null,
+    kind: 'Ported', space: 'In a large wall', count: 1, series: 1, voltage: 2.83, sourceResistance: 0, compliance: 1, ql: 7, qa: null, qp: null,
     radiator: { fs: null, qms: null, sd: null, mms: null, vas: null, added: 0, count: 1, xmax: null },
     panel: { modulus: null, density: null, poisson: null, bracesW: 0, bracesH: 0, bracesD: 0 },
     air: { temperature: 20, pressure: 1013.25, humidity: 50 },
@@ -12,10 +12,10 @@
       fs: null, re: null, qms: null, qes: null, sd: null, mms: null, vas: null, cms: null, qts: null, bl: null, rms: null, le: null, l2: null, r2: null, xmax: null, xmech: null, pe: null
     }
   });
-  const kinds = ['Ported', 'Sealed', 'Passive radiator', 'Infinite baffle'], types = ['Woofer', 'Midwoofer', 'Subwoofer', 'Midrange', 'Full-range', 'Tweeter'];
+  const spaces = ['In a large wall', 'Free-standing'], kinds = ['Ported', 'Sealed', 'Passive radiator', 'Infinite baffle'], types = ['Woofer', 'Midwoofer', 'Subwoofer', 'Midrange', 'Full-range', 'Tweeter'];
   const sources = ['Not stated', 'Manufacturer datasheet', 'Independent measurement', 'Own measurement', 'Illustrative example'];
   const limits = { count: [1, 64], series: [1, 64], voltage: [.001, 1000], sourceResistance: [0, 1000], compliance: [1, 1.4], ql: [.1], qa: [.1], qp: [.1], radiator: { added: [0], count: [1, 64] }, panel: { modulus: [.001, 1000], density: [1, 25000], poisson: [0, .499], bracesW: [0, 20], bracesH: [0, 20], bracesD: [0, 20] }, air: { temperature: [-40, 60], pressure: [500, 1100], humidity: [0, 100] } };
-  const options = { kind: kinds, driver: { type: types, source: sources } };
+  const options = { kind: kinds, space: spaces, driver: { type: types, source: sources } };
   /* A made-up driver for trying the program. Not a real product. */
   const example = { maker: '', model: 'Illustrative example', type: 'Woofer', source: 'Illustrative example', conditions: 'Made-up values, not a real product', fs: 45, re: 5.6, qms: 4, qes: .45, sd: 85, vas: 12, le: .5, xmax: 5, pe: 50 };
   /* Dayton Audio's own measurement of the RS100-4, from the data package of 2014-10-31 (DATS). Sd is that of the stated 67 mm piston. L2, R2 and Le are
@@ -36,7 +36,20 @@
     const typed = m[2].trim(), key = typed.toLowerCase().replace(/\s+/g, ''), name = Object.hasOwn(aliases, key) ? aliases[key] : typed;
     return name === null || name === unit ? Number(m[1]) : root.SPM.units.convert(Number(m[1]), name, unit);
   }
-  /* The solver's input in SI from the entered values and the modelled geometry: { volume in m³, ducts }. */
+  const highest = 1000; // Hz, end of the sweep
+  /* How a free-standing box changes what each part of the speaker sounds like in front of it. Solving takes a while, so the last answer is kept. */
+  let solved = null;
+  function placing(geometry, sd, speed) {
+    const { outside, drivers, mouths } = geometry; if (!outside) throw RangeError('Free-standing works for the rectangular cabinet only, not for an imported mesh.'); if (!drivers.length) throw RangeError('Add a speaker in the Geometry workspace first. Its position on the front is needed.');
+    const key = JSON.stringify([outside, drivers, mouths, sd, speed]); if (solved?.key === key) return solved.space;
+    const radius = Math.sqrt(sd / Math.PI); if (drivers.some(([x, y]) => Math.abs(x) + radius > outside.w / 2 || Math.abs(y) + radius > outside.h / 2)) throw RangeError('A cone of this area reaches past the edge of the front. Check the cone area and the driver position.');
+    // The cone is a flat disc: its average over this ring and the middle is exact up to fifth order.
+    const ring = radius * Math.sqrt(2 / 3), disc = drivers.flatMap(([x, y]) => [[x, y, 0], [x, y, 0], ...Array.from({ length: 6 }, (_, i) => [x + ring * Math.cos(i * Math.PI / 3), y + ring * Math.sin(i * Math.PI / 3), 0])]);
+    const [cone, rest, ...ports] = root.SPM.diffraction.freeStanding(outside, [disc, [[0, 0, -outside.d]], ...mouths.map(([x, y]) => [[x, y, -outside.d]])], 2 * Math.PI * highest * 1.001 / speed);
+    solved = { key, space: { cone, rest, ports } }; return solved.space;
+  }
+  /* The solver's input in SI from the entered values and the modelled geometry: { volume in m³, ducts, and for a free-standing box its outside size and
+     the places of drivers on the front and port mouths on the back, from the middle of each }. */
   function buildSystem(s, geometry) {
     const { units, air: airOf, driver } = root.SPM, air = airOf({ temperature: units.toSI(s.air.temperature, '°C'), pressure: units.toSI(s.air.pressure, 'hPa'), humidity: units.toSI(s.air.humidity, '%') });
     const inSI = values => k => values[k] === null ? null : units.toSI(values[k], fields[k][1]), r = s.radiator;
@@ -47,7 +60,8 @@
       const absent = ['fs', 'qms', 'sd'].filter(k => r[k] === null); if (r.mms === null && r.vas === null) absent.push('mms'); if (absent.length) return { missing: absent, of: 'passive radiator' };
       const [fs, qms, sd, mms, vas, xmax] = ['fs', 'qms', 'sd', 'mms', 'vas', 'xmax'].map(inSI(r)); radiator = driver.solveRadiator({ fs, qms, sd, mms, vas, xmax, added: units.toSI(r.added, 'g'), count: r.count }, air);
     }
-    return { air, radiator, driver: driver.solveDriver(data, air), count: s.count, series: s.series, kind: s.kind, volume: geometry.volume, compliance: s.compliance, ducts: s.kind === 'Ported' ? geometry.ducts : [], ql: s.ql, qa: s.qa, qp: s.qp, sourceResistance: s.sourceResistance };
+    const solvedDriver = driver.solveDriver(data, air), ducts = s.kind === 'Ported' ? geometry.ducts : [], space = s.space === 'Free-standing' && s.kind !== 'Infinite baffle' ? placing({ ...geometry, mouths: s.kind === 'Ported' ? geometry.mouths : [] }, solvedDriver.sd, air.speed) : null;
+    return { air, radiator, space, driver: solvedDriver, count: s.count, series: s.series, kind: s.kind, volume: geometry.volume, compliance: s.compliance, ducts, ql: s.ql, qa: s.qa, qp: s.qp, sourceResistance: s.sourceResistance };
   }
   /* What a reader needs from a sweep, still in SI. */
   function summarize(result) {
@@ -55,17 +69,17 @@
     // Level the response settles to above resonance, before inductance: current set by the resistances, motion by the mass.
     const coil = voltage / (series / parallel * d.re + system.sourceResistance) / parallel, passband = 20 * Math.log10(air.density * count * d.sd * d.bl * coil / (2 * Math.PI * d.mms) / root.SPM.box.reference);
     const top = (list, get) => list.reduce((a, b) => get(b) > get(a) ? b : a), low = rows.filter(r => r.f >= 20), throw_ = top(low, r => r.excursionPeak);
-    const size = r => Math.hypot(...r.impedance), port = system.ducts.map((_, i) => { const r = top(rows, x => x.flows[i].peak); return { f: r.f, ...r.flows[i] }; });
+    const half = -20 * Math.log10(Math.SQRT2), size = r => Math.hypot(...r.impedance), port = system.ducts.map((_, i) => { const r = top(rows, x => x.flows[i].peak); return { f: r.f, ...r.flows[i] }; });
     const hottest = top(rows, r => r.coilPower), moving = system.radiator, reach = []; // input at which the cone and the passive radiator reach Xmax
     if (d.xmax !== null) reach.push(voltage * d.xmax / throw_.excursionPeak); if (moving && moving.xmax !== null) reach.push(voltage * moving.xmax / Math.max(...low.map(r => r.radiatorPeak)));
     return {
-      passband, f3: root.SPM.box.cutoff(rows, passband - 3, Infinity), f10: root.SPM.box.cutoff(rows, passband - 10, Infinity), excursion: { f: throw_.f, peak: throw_.excursionPeak },
+      passband, step: system.space && (i => i > 0 ? rows[i - 1].f * (rows[i].f / rows[i - 1].f) ** ((half - rows[i - 1].step) / (rows[i].step - rows[i - 1].step)) : null)(rows.findIndex(r => r.step >= half)), f3: root.SPM.box.cutoff(rows, passband - 3, Infinity), f10: root.SPM.box.cutoff(rows, passband - 10, Infinity), excursion: { f: throw_.f, peak: throw_.excursionPeak },
       radiator: system.radiator && (r => ({ f: r.f, peak: r.radiatorPeak }))(top(low, r => r.radiatorPeak)), excursionVoltage: reach.length ? Math.min(...reach) : null, powerVoltage: d.pe === null ? null : voltage * Math.sqrt(count * d.pe / hottest.coilPower), lowest: { f: rows.reduce((a, b) => size(b) < size(a) ? b : a).f, z: Math.min(...rows.map(size)) }, port
     };
   }
   /* Rows for a spreadsheet: one header line, then one line per frequency. */
   function toCSV(result, names) {
-    const head = ['Frequency (Hz)', 'SPL 1 m half space (dB)', 'Cone SPL (dB)', 'Port or passive radiator SPL (dB)', 'Acoustic phase (deg)', 'Group delay (ms)', 'Impedance (ohm)', 'Impedance phase (deg)', 'Excursion one way peak (mm)', ...(result.system.radiator ? ['Passive radiator excursion one way peak (mm)'] : []), ...(result.system.ducts.length ? names : []).map(n => n.replace(/[",\r\n]/g, ' ') + ' air speed peak (m/s)')];
+    const head = ['Frequency (Hz)', result.system.space ? 'SPL 1 m free-standing (dB)' : 'SPL 1 m half space (dB)', 'Cone SPL (dB)', 'Port or passive radiator SPL (dB)', 'Acoustic phase (deg)', 'Group delay (ms)', 'Impedance (ohm)', 'Impedance phase (deg)', 'Excursion one way peak (mm)', ...(result.system.radiator ? ['Passive radiator excursion one way peak (mm)'] : []), ...(result.system.ducts.length ? names : []).map(n => n.replace(/[",\r\n]/g, ' ') + ' air speed peak (m/s)')];
     const deg = 180 / Math.PI, row = r => [r.f, r.spl, r.splCone, r.splPort, r.phase * deg, r.delay * 1000, Math.hypot(...r.impedance), Math.atan2(r.impedance[1], r.impedance[0]) * deg, r.excursionPeak * 1000, ...(result.system.radiator ? [r.radiatorPeak * 1000] : []), ...r.flows.map(x => x.peak)];
     return [head.join(','), ...result.rows.map(r => row(r).map(v => Number.isFinite(v) ? String(Number(v.toPrecision(6))) : '').join(','))].join('\r\n') + '\r\n';
   }
@@ -153,6 +167,7 @@
       button(row, 'Clear driver', () => use({})); drawFit();
       const b = clear('simBox'); pick(b, s, 'kind', 'Enclosure', kinds, rebuild);
       note(b, { Ported: 'Box volume and ports come from the Geometry workspace.', Sealed: 'Uses the net volume from the Geometry workspace, with the modelled ports plugged. They still take up their volume.', 'Passive radiator': 'Uses the net volume from the Geometry workspace, with the modelled ports plugged. They still take up their volume.', 'Infinite baffle': 'The back of the cone radiates into a separate, unlimited space. The box is ignored.' }[s.kind]);
+      if (s.kind !== 'Infinite baffle') { pick(b, s, 'space', 'Speaker placement', spaces, rebuild); note(b, s.space === 'Free-standing' ? 'Away from walls and floor, heard far away straight in front. Uses the outside size, the speakers selected under Air velocity and the port mouths of the Geometry workspace.' : 'Flush in a large flat wall, the usual reference for bass. A box standing free is up to 6 dB lower there.'); }
       entry(b, s, 'count', 'Number of identical drivers', '1', { optional: false, integer: true }); if (all || s.count > 1) entry(b, s, 'series', 'Drivers in series per string', '1', { optional: false, integer: true });
       if (s.kind === 'Passive radiator') {
         const r = s.radiator; b.append(node('h3', '', 'Passive radiator')); entry(b, r, 'count', 'Number of passive radiators', '1', { optional: false, integer: true });
@@ -195,8 +210,9 @@
 
     function drawCharts(s, names) {
       const host = clear('simCharts'), { rows, system } = last.result, d = system.driver, deg = 180 / Math.PI, take = get => rows.map(get); charts = [];
-      const ported = s.kind === 'Ported', radiator = system.radiator;
-      chart(host, 'Sound pressure level', 'dB, 1 m, half space', [{ name: 'Total', slot: 1, values: take(r => r.spl) }, ...(ported || radiator ? [{ name: 'Cone', slot: 2, values: take(r => r.splCone) }, { name: ported ? 'Ports' : 'Passive radiators', slot: 3, values: take(r => r.splPort) }] : [])], { span: 50 });
+      const ported = s.kind === 'Ported', radiator = system.radiator, free = system.space;
+      chart(host, 'Sound pressure level', free ? 'dB, 1 m, free-standing' : 'dB, 1 m, in a large wall', [{ name: 'Total', slot: 1, values: take(r => r.spl) }, ...(ported || radiator ? [{ name: 'Cone', slot: 2, values: take(r => r.splCone) }, { name: ported ? 'Ports' : 'Passive radiators', slot: 3, values: take(r => r.splPort) }] : [])], { span: 50 });
+      if (free) chart(host, 'Baffle step', 'dB, cone, against a large wall', [{ name: 'Cone', slot: 1, values: take(r => r.step) }]);
       chart(host, 'Cone excursion', 'mm, one way, peak', [{ name: 'Cone', slot: 1, values: take(r => r.excursionPeak * 1000) }], { zero: true, digits: 2, marks: d.xmax === null ? [] : [{ value: d.xmax * 1000, label: 'Xmax' }] });
       if (radiator) chart(host, 'Passive radiator excursion', 'mm, one way, peak', [{ name: 'Passive radiator', slot: 1, values: take(r => r.radiatorPeak * 1000) }], { zero: true, digits: 2, marks: radiator.xmax === null ? [] : [{ value: radiator.xmax * 1000, label: 'Xmax' }] });
       if (ported) {
@@ -219,7 +235,8 @@
       if (system.radiator && Math.abs(system.radiator.vasOff) > .15) note(c, 'The passive radiator\'s mass and equivalent volume contradict each other by ' + fmt(Math.abs(system.radiator.vasOff) * 100, 0) + '%. The mass is used.', 'error');
       const rows = [];
       if (result.fb) rows.push(['Box tuning', fmt(result.fb) + ' Hz']); if (system.radiator) rows.push(['Passive radiator resonance, with added mass', fmt(system.radiator.fs) + ' Hz']); if (result.closed) rows.push(['Closed-box resonance', fmt(result.closed.fc) + ' Hz'], ['Closed-box Q, before box losses', fmt(result.closed.qtc, 2)]);
-      rows.push(['Level above resonance', fmt(sum.passband) + ' dB'], ['−3 dB point', sum.f3 === null ? 'Outside 10 Hz–1 kHz' : fmt(sum.f3) + ' Hz'], ['−10 dB point', sum.f10 === null ? 'Outside 10 Hz–1 kHz' : fmt(sum.f10) + ' Hz'], ['Lowest impedance', near(fmt(sum.lowest.z) + ' Ω', sum.lowest.f)]); table(c, rows);
+      const placed = system.space; rows.push(['Level above resonance' + (placed ? ', in a large wall' : ''), fmt(sum.passband) + ' dB']); if (placed) rows.push(['Same, standing free at low frequencies', fmt(sum.passband - 20 * Math.log10(2)) + ' dB'], ['Baffle step, halfway', sum.step === null ? 'Outside 10 Hz–1 kHz' : fmt(sum.step, 0) + ' Hz']);
+      rows.push(['−3 dB point' + (placed ? ', without the baffle step' : ''), sum.f3 === null ? 'Outside 10 Hz–1 kHz' : fmt(sum.f3) + ' Hz'], ['−10 dB point' + (placed ? ', without the baffle step' : ''), sum.f10 === null ? 'Outside 10 Hz–1 kHz' : fmt(sum.f10) + ' Hz'], ['Lowest impedance', near(fmt(sum.lowest.z) + ' Ω', sum.lowest.f)]); table(c, rows);
       c.append(node('h3', '', 'Limits at ' + s.voltage + ' V')); const travel = ({ peak, f }, xmax) => { const text = near(fmt(peak * 1000, 2) + ' mm', f), part = peak / xmax; return xmax === null ? text : status(text, part > 1 ? 'bad' : part > .7 ? 'warn' : 'ok', part > 1 ? 'over Xmax' : Math.round(part * 100) + '% Xmax'); };
       const limits = [['Largest excursion above 20 Hz', travel(sum.excursion, d.xmax)]]; if (sum.radiator) limits.push(['Largest passive radiator excursion above 20 Hz', travel(sum.radiator, system.radiator.xmax)]);
       if (sum.excursionVoltage !== null) limits.push([sum.radiator ? 'Input where cone or passive radiator reaches Xmax above 20 Hz' : 'Input that reaches Xmax above 20 Hz', fmt(sum.excursionVoltage) + ' V']); if (sum.powerVoltage !== null) limits.push(['Input that reaches rated power', fmt(sum.powerVoltage) + ' V']); table(c, limits);
@@ -237,20 +254,21 @@
         [[mrow(word('Bl'), mo('='), '<msqrt>' + frac(mrow(mn(2), mi('π'), sub(mi('f'), mi('s')), sub(mi('M'), word('ms')), sub(mi('R'), mi('e'))), sub(mi('Q'), word('es'))) + '</msqrt>')], 'Force factor.'],
         [[mrow(sub(mi('R'), word('ms')), mo('='), frac(mrow(mn(2), mi('π'), sub(mi('f'), mi('s')), sub(mi('M'), word('ms'))), sub(mi('Q'), word('ms'))))], 'Mechanical resistance.']]);
       const m = clear('simModel');
-      table(m, [['Model', 'Linear, lumped driver and box'], ['Ports', 'Lossy transmission line'], ['Driver data', s.driver.source], ['Checked against theory', status('Yes', 'ok', 'verified')], ['Checked against measurements', status('Port tuning, closed-box level', 'warn', 'partly')], ['Uncertainty', 'Not quantified']]);
+      table(m, [['Model', 'Linear, lumped driver and box'], ['Ports', 'Lossy transmission line'], ['Placement', system.space ? 'Free-standing, boundary elements' : 'In an infinite wall'], ['Driver data', s.driver.source], ['Checked against theory', status('Yes', 'ok', 'verified')], ['Checked against measurements', status('Port tuning, closed-box level', 'warn', 'partly')], ['Uncertainty', 'Not quantified']]);
       note(m, 'Expect results no better than the driver data. Real samples commonly differ from a datasheet, most of all in Fs, Vas and Q.');
       notes(m, 'simModel', ['Measurements: three published ports of known shape (straight, rounded and elliptical; Salvatti, Button and Devantier, AES preprint 4855) tune within 1.5% of the prediction. In one published vented box the lower impedance peak agreed within 1% and the tuning within 6%, but the peaks set by the driver were 15–21% off, where the author doubted the driver data. For one driver, the Dayton Audio RS100-4, the level predicted from the maker\'s parameters is within 1.5 dB of the maker\'s 1 m measurement from 80 Hz to 1 kHz; for two Seas woofers in closed boxes it is within 1 dB of the maker\'s measurement from 63 to 250 Hz, once 6 dB is taken off because those boxes stood free. At the lowest frequencies, below 60 Hz for the Dayton and 45 Hz for the Seas drivers, the measured levels fall faster than predicted. Response of a vented box, excursion, air speed and losses have not been compared with measurements.',
-        'Assumes: rigid piston motion, constant driver values, uniform box pressure, plane waves in the ports, smooth port walls, and a distant on-axis listener with the speaker flush in a large flat wall.',
-        'Levels are for a speaker flush in a large wall. A box standing free is up to 6 dB lower in the bass, rising to these levels where its front is wide enough to act as a wall, usually at a few hundred hertz.',
-        'Leaves out: cone breakup, directivity, baffle step and edge diffraction, the room, box standing waves, the offset between cone and port, coil heating, large-signal changes in Bl, compliance and inductance, and port turbulence or compression.',
+        'Assumes: rigid piston motion, constant driver values, uniform box pressure, plane waves in the ports, smooth port walls, and a distant on-axis listener.',
+        system.space ? 'Free-standing: the sound field around the rigid outside of the box is solved for a far listener straight in front, with each cone and port mouth in its place. At low frequencies sound spreads all round, 6 dB below a large wall. Higher up it can rise above the wall level, depending on the width, height and driver position. With several modelled speakers their average is used. Leaks and passive radiators are placed in the middle of the back. Against a separate time-domain calculation the baffle step is within about 0.5 dB up to 1 kHz for cabinets up to 1.2 m high, and within about 1 dB for larger ones. A published 20 × 34 cm panel measured within 1.3 dB from 400 Hz to 1 kHz. No complete cabinet has been compared.' : 'In a large wall: cone and port radiate from one place into half space. A box standing free is up to 6 dB lower in the bass; choose Free-standing to calculate it.',
+        'Leaves out: cone breakup, directivity, floor, walls and the room, box standing waves, coil heating, large-signal changes in Bl, compliance and inductance, and port turbulence or compression.',
         'Use it from about 10 Hz up to where the box or the cone is about a quarter wavelength across, a few hundred hertz for most woofers. The charts continue to 1 kHz to show inductance and port resonances.',
         'Input is RMS. Excursion and air speed are peak values, 1.414 times RMS for a sine.',
         'Sources: Thiele, JAES 19 (1971); Small, JAES 20–21 (1972–73) for the driver and box; Kirchhoff\'s wide-tube limit for port wall losses; Levine and Schwinger, Phys. Rev. 73, 383 (1948) for the free end.'], [
         [[mrow(sub(mi('Z'), word('in')), mo('='), sub(mi('R'), mi('e')), mo('+'), jw, sub(mi('L'), mi('e')), mo('+'), frac(sup(paren(word('Bl')), mn(2)), mrow(sub(mi('Z'), mi('m')), mo('+'), mi('N'), sup(Sd, mn(2)), Zb)))], 'Impedance of one of N identical drivers sharing the box.'],
         [[mrow(sub(mi('Z'), mi('m')), mo('='), sub(mi('R'), word('ms')), mo('+'), jw, sub(mi('M'), word('ms')), mo('+'), frac(mn(1), mrow(jw, sub(mi('C'), word('ms')))))], 'Mechanical impedance of cone and suspension.'],
         [[mrow(frac(mn(1), Zb), mo('='), frac(mn(1), mrow(sub(mi('R'), mi('a')), mo('+'), frac(mn(1), mrow(jw, sub(mi('C'), mi('b')))))), mo('+'), frac(mn(1), sub(mi('R'), mi('l'))), mo('+'), mo('∑'), frac(mn(1), sub(mi('Z'), word('port')))), mrow(sub(mi('C'), mi('b')), mo('='), frac(mi('V'), mrow(mi('ρ'), sup(mi('c'), mn(2)))))], 'Box: compliance with absorption, leakage and every port in parallel. A sealed box has no port term; a passive radiator takes its place with (Rms + jωMms + 1/jωCms) / Sd².'],
-        [[mrow(mi('p'), mo('='), frac(mrow(jw, mi('ρ')), mrow(mn(2), mi('π'), mi('r'))), paren(sub(mi('U'), word('cone')), mo('+'), sub(mi('U'), word('port')), mo('+'), sub(mi('U'), word('leak'))))], 'Pressure at r = 1 m from the total volume velocity, into half space.'],
-        [[mrow(sub(mi('τ'), mi('g')), mo('='), mo('−'), frac(mrow(mi('d'), mi('φ')), mrow(mi('d'), mi('ω'))))], 'Group delay.']]);
+        [[mrow(mi('p'), mo('='), frac(mrow(jw, mi('ρ')), mrow(mn(2), mi('π'), mi('r'))), paren(sub(mi('U'), word('cone')), mo('+'), sub(mi('U'), word('port')), mo('+'), sub(mi('U'), word('leak'))))], 'Pressure at r = 1 m from the total volume velocity, into half space. For a free-standing box each U is first multiplied by its own H.'],
+        ...(system.space ? [[[mrow(mi('H'), mo('='), frac(mrow(mi('P'), paren(mi('x'))), mrow(mn(2), sub(mi('P'), word('wave'))))), mrow(frac(mi('P'), mn(2)), mo('='), sub(mi('P'), word('wave')), mo('+'), mo('∮'), mi('P'), frac(mrow(mo('∂'), mi('G')), mrow(mo('∂'), mi('n'))), mi('d'), mi('S')), mrow(mi('G'), mo('='), frac(sup(mi('e'), mrow(mo('−'), mi('j'), mi('k'), mi('r'))), mrow(mn(4), mi('π'), mi('r'))))], 'Free-standing box: P is the pressure a wave from the listener makes on the box surface. By reciprocity it gives what the listener hears from a source at x.']] : []),
+          [[mrow(sub(mi('τ'), mi('g')), mo('='), mo('−'), frac(mrow(mi('d'), mi('φ')), mrow(mi('d'), mi('ω'))))], 'Group delay.']]);
       const out = node('div', 'buttons'); m.append(out); button(out, 'Export data (CSV)', () => download(toCSV(result, names), 'text/csv', 'speaker-response', 'csv'));
     }
     /* Panel resonances need no driver, so they are shown on their own. */

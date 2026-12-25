@@ -19,6 +19,7 @@ the citation says where it is published, but nobody compared this program with t
 | Folder of FRD and ZMA files supplied by the project owner | How well the impedance fit works on 208 curves; spread between samples | `ENGINEERING.md` | Opened. It comes from rjbaudio.com according to the owner and a link inside it, but only three of its 304 curves have a name on that page today, and it holds numbered samples and traces by others. Conditions unknown for most, some in boxes. Used only for statistics |
 | Seas datasheets L15RLY/P H1141, [July 2007](https://www.lautsprechershop.de/pdf/seas/speaker/h1141_l15rly_p_datasheet.pdf) and [August 2006](https://solen.ca/storage/media/qqLxv79w0PWnbUkS8kwk6vJtx1a0qalH0nwnIRC0.pdf) | Parameters, closed-box level, impedance curve | `tests/Measurements.test.cjs`, `ENGINEERING.md` | Opened, as copies at dealers. Conditions stated on the sheet. The editions show the same curve but state 7 L and 20 L; 7 L is used |
 | Seas datasheets CA18RNX H1215, [July 2007](https://www.lautsprechershop.de/pdf/seas/speaker/h1215_cA18rnx_datasheet.pdf) and [August 2006](https://ritlab.jp/upb/upload/data_sheet/seas/woofer/ca18rnx.pdf) | Parameters, closed-box level | as above | Opened, as above; 12 L and 20 L, 12.3 L is used |
+| T. Skogberg, "Loudspeaker Cabinet Diffraction", Ørsted·DTU, Technical University of Denmark (2006). [Copy read](https://www.linkwitzlab.com/Fitz/Loudspeaker%20Cabinet%20Diffraction.pdf) | On-axis gain of a 200 × 340 mm panel, figure 45 | `tests/Diffraction.test.cjs`, validation tests | Opened, chapter 3 only. Measured at 1.3 m (page 48). Anechoic room, read off low-resolution plots; panel thickness not stated |
 
 Only facts (dimensions and readings) are reproduced. The papers are not stored in the repository because they are copyrighted.
 
@@ -38,12 +39,15 @@ Only facts (dimensions and readings) are reproduced. The papers are not stored i
 | O. Cramer, JASA 93, 2510 (1993) | Reference for the speed of sound | validation tests | No record of it being opened |
 | IAPWS-95 steam tables | Reference for water vapour pressure | validation tests | No record of them being opened |
 | G. B. Warburton, "The Vibration of Rectangular Plates", Proc. IMechE 168, 371–384 (1954). [DOI](https://doi.org/10.1243/pime_proc_1954_168_040_02) | Panels with clamped edges | `physics/panel.js` | Paper not opened; citation confirmed by search, but not its coefficients 1.506 and 1.248. Checked against a finite-difference solution, within 1% |
+| H. A. Schenck, "Improved Integral Formulation for Acoustic Radiation Problems", JASA 44, 41–58 (1968) | Interior points that remove false solutions (CHIEF) | `physics/diffraction.js` | Not opened |
 | A. W. Leissa, *Vibration of Plates*, NASA SP-160 (1969) | Reference values for clamped panels | validation tests | Not opened; values quoted from memory. The finite-difference solution is the independent check |
 
 ### Our own results, not from a source
 
 - The air-mass factor for flares in `physics/port.js` is a second-order potential-flow term with a square root fitted to 30 axisymmetric solutions calculated here.
 - The example driver in the Response workspace is made up.
+
+- The reference values for a free-standing box in the validation tests come from a finite-difference time-domain solver written for that check, compared with the exact series for a rigid sphere.
 
 ### No source recorded yet
 
@@ -54,7 +58,7 @@ Only facts (dimensions and readings) are reproduced. The papers are not stored i
 
 ## Theory cited by the Geometry workspace
 
-These citations are shown on the page. None was opened during this work.
+Most of these citations are shown on the page. None was opened during this work, except where stated.
 
 | Source | Used for |
 |---|---|
@@ -64,6 +68,11 @@ These citations are shown on the page. None was opened during this work.
 | H. Kuttruff, *Room Acoustics* | Modes of rectangular rooms |
 | M. Gharib, E. Rambod and K. Shariff, J. Fluid Mech. 360 (1998) | Slug model and four-diameter limit of vortex rings |
 | R. Holman et al., AIAA Journal 43, 2110 (2005) | When an oscillating jet forms |
+| J. Fung, J. Hunt, N. Malik and R. Perkins, "Kinematic simulation of homogeneous turbulence by unsteady random Fourier modes", J. Fluid Mech. 236, 281–318 (1992). [DOI](https://doi.org/10.1017/s0022112092001423) | Eddies in the airflow view, `physics/airflow.js`. Citation confirmed by search; the rate at which eddies change is from general knowledge |
+| R. Bridson, J. Hourihan and M. Nordenstam, "Curl-Noise for Procedural Fluid Flow", ACM Trans. Graphics 26 (3) (2007) | Eddies as the curl of a potential that vanishes at walls. [The PDF](https://www.dneg.com/wp-content/uploads/2022/11/2007.pdf) refused access; checked by our own tests |
+| J. Fredsøe and R. Deigaard, *Mechanics of Coastal Sediment Transport* (1992) | Thickness and friction of a turbulent oscillating layer, δ/a = 0.086 Re^−0.11 and f = 0.035 Re^−0.16. **Quoted from memory; a search did not confirm the numbers** |
+| G. G. Stokes, oscillating laminar layer (1851) | Air next to a surface. Checked against the equation of motion |
+| J. D. A. Walker, C. R. Smith, A. W. Cerra and T. L. Doligalski, "The impact of a vortex ring on a wall", J. Fluid Mech. 181, 99–140 (1987). [Abstract](https://www.cambridge.org/core/journals/journal-of-fluid-mechanics/article/abs/impact-of-a-vortex-ring-on-a-wall/3301F2290413497D9FA1C59E79ED36D1) | Background for rings breaking up at a wall. **Abstract opened**, paper not. The limit of twice the width is ours |
 
 ## Looked at and not used
 
@@ -74,17 +83,21 @@ These citations are shown on the page. None was opened during this work.
 | F. Dufberg and V. Hamberger, "Design Investigation of Passive Radiators in Loudspeakers", Lund University (2024). [PDF](https://lup.lub.lu.se/student-papers/record/9148050/file/9148052.pdf) | Measuring room not anechoic below 200 Hz |
 | A. Bezzola, "Optimal Bass Reflex Loudspeaker Port Design", COMSOL conference paper (2019). [PDF](https://www.comsol.com//paper/download/679311/bezzola_paper.pdf) | Its ports were tuned by simulation, so it is not independent evidence. Useful later for port noise |
 | A. Ludwig, Thiele-Small analysis of an enclosure. [Copy](http://files.engineering.com/files/59d66ea1-aa7c-46da-a325-23247a0b6462/Ludwig_Thiele-Small_analysis_loudspeaker_enclosure_coupled_resonances_Silcom.com_101027.doc) | No usable data in the part that was read |
+| T. Maxworthy, "Turbulent vortex rings", J. Fluid Mech. 64, 227–240 (1974). [Abstract](https://www.cambridge.org/core/journals/journal-of-fluid-mechanics/article/turbulent-vortex-rings/39D3083CD0F3EB6CF12EF9EFE250DAE4) | Abstract opened. Its entrainment (0.011) and drag (0.09) coefficients are for a single ring in still air; by our estimate they give a loss over about 29 radii, against the eight assumed for rings that follow each other in a port's reversing flow |
+| J. Vanderkooy, "A Simple Theory of Cabinet Edge Diffraction", JAES 39 (12) (1991). | Only a search summary was seen. A sum over edge sources was considered for the free-standing box and dropped: by our own estimate it reads 1 to 2 dB high around 200 to 300 Hz |
 
 ## Could not be opened
 
 Nothing was taken from these.
 
+- B. L. Jensen, B. M. Sumer and J. Fredsøe, "Turbulent oscillatory boundary layers at high Reynolds numbers", J. Fluid Mech. (1989), [copy](https://data-ww3.ifremer.fr/BIB/Jensen_etal_JFM1989.pdf): site under maintenance. It would confirm the turbulent layer of the airflow view.
+- [arXiv 1405.3638](https://arxiv.org/pdf/1405.3638) on kinematic simulation: withdrawn.
 - USDA Forest Products Laboratory, *Wood Handbook*, chapter 12 ([2010](https://www.fpl.fs.usda.gov/documnts/fplgtr/fplgtr190/chapter_12.pdf), [2021](https://www.fpl.fs.usda.gov/documnts/fplgtr/fplgtr282/chapter_12_fpl_gtr282.pdf)): refused. This is why the panel calculation has no material presets.
+- K. R. Holland, ["A simple model of cabinet edge diffraction"](https://www.ioa.org.uk/system/files/proceedings/kr_holland_a_simple_model_of_cabinet_edge_diffraction.pdf), Institute of Acoustics: page not found.
 - [Ohio State University paper J52](https://mae.osu.edu/sites/default/files/2021-11/J52.pdf): refused.
 - [Said, Politecnico di Milano thesis (2023)](https://www.politesi.polimi.it/retrieve/ae7b4fde-09ee-4c82-89f4-865c491eab71/2023_10_Said_Thesis_01.pdf): returned a web page, not the thesis.
 - [Ludwig's original page](http://www.silcom.com/~aludwig/Sysdes/Thiel_small_analysis.htm): site no longer found.
 - [makerportal/thiele-small-parameters](https://github.com/makerportal/thiele-small-parameters): could not be downloaded.
-
 ## Software included
 
 - [three.js](https://threejs.org/), with OrbitControls and STLLoader. MIT License, in `assets/vendor/three/LICENSE.txt`.

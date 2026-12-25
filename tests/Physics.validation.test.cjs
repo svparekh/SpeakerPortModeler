@@ -631,3 +631,49 @@ test('a sealed box shows as a shifted driver and a vented box as a bad fit', () 
   const sealed = system({ volume: .02 }), k = Math.sqrt(1 + sealed.driver.vas / .02), freqs = steps(3, 3000, 160), read = sys => freqs.map(f => { const z = C.of(box.respond({ ...sys, reference: 50 }, f, 1).impedance); return { f, value: z.size, phase: z.angle * 180 / PI }; }), fit = fitImpedance(read(sealed));
   near(fit.fs, data.fs * k, 1e-3); near(fit.qes, data.qes * k, 1e-3); assert.ok(fit.error < 1e-4); assert.ok(fitImpedance(read(vented({ ql: 7 }))).error > .1);
 });
+
+/* Free-standing box against a different method: a point source radiating from a rigid box, solved in time on a staggered finite-difference grid with
+   absorbing edges, its far field taken by a Kirchhoff integral over a closed surface around the box. No reciprocity and no boundary elements. Values at
+   100 to 1000 Hz, c = 343.4 m/s, from three grids (5 to 8 mm for the cabinet, 4 to 7 mm for the panel, 12 to 25 mm for the large box) fitted with
+   H = H0 + a h^(4/3) + b h^2; dropping the coarsest grid moves H0 by less than 0.06 dB and 0.6° for all sources but the back of the large box. The same
+   solver matches the exact series for a rigid sphere, front and back, within 0.2 dB and 0.9° once extrapolated, with the steps its grid makes of a round surface. */
+const { freeStanding } = require('../assets/js/physics/diffraction.js');
+const wavenumber = f => 2 * PI * f / 343.4, hundreds = Array.from({ length: 10 }, (_, i) => 100 * (i + 1));
+const cabinet = { w: .225, h: .423, d: .227 }, grid = {
+  front: [[.4988, .1218], [.5365, .2762], [.6562, .4066], [.7914, .4529], [.8811, .4899], [1.0229, .5686], [1.2725, .5477], [1.4524, .3524], [1.474, .1389], [1.4205, -.0032]],
+  low: [[.4987, .1073], [.5341, .2429], [.6424, .3491], [.7527, .3718], [.8029, .3887], [.8811, .4579], [1.0418, .4668], [1.1464, .3652], [1.1504, .2862], [1.1511, .2754]],
+  rear: [[.412, -.2906], [.1682, -.4896], [-.1699, -.5064], [-.4542, -.291], [-.5298, .0589], [-.3605, .3722], [-.0346, .4775], [.2245, .3528], [.3332, .1632], [.3548, -.0164]],
+  panel: [[.4994, .0858], [.5005, .1825], [.5133, .3005], [.5586, .4462], [.6713, .6092], [.8839, .7383], [1.1672, .7466], [1.4111, .6077], [1.5417, .4006], [1.5778, .2025]],
+  large: [[.5945, .3519], [.912, .4043], [1.2078, .3761], [1.2451, .1281], [1.2591, .0381], [1.2437, -.1303], [1.031, -.2558], [.8814, -.0957], [.9339, .0395], [1.038, .0327]]
+};
+test('free-standing box equals a time-domain solution, in level and phase, front and back', t => {
+  const [front, low, rear] = freeStanding(cabinet, [[[0, 0, 0]], [[.02, -.127, 0]], [[0, .127, -.227]]], wavenumber(1000)), [panel] = freeStanding({ w: .2, h: .34, d: .02 }, [[[0, 0, 0]]], wavenumber(1000)), [large] = freeStanding({ w: .6, h: 1.2, d: .5 }, [[[.1, .25, 0]]], wavenumber(1000));
+  for (const [name, g, level, angle] of [['front', front, .25, 2], ['low', low, .3, 1.5], ['rear', rear, .2, 4.5], ['panel', panel, .35, 3.5], ['large', large, .45, 2]]) {
+    let most = 0, turn = 0; hundreds.forEach((f, i) => { const r = C.of(g(wavenumber(f))).over(C.of(grid[name][i])); most = Math.max(most, Math.abs(20 * Math.log10(r.size))); turn = Math.max(turn, Math.abs(r.angle) * 180 / PI); });
+    t.diagnostic(`${name}: ${most.toFixed(2)} dB, ${turn.toFixed(1)}°`); assert.ok(most < level, `${name}: ${most} dB`); assert.ok(turn < angle, `${name}: ${turn}°`);
+  }
+});
+
+test('the inner resonances of a large box do not show', () => {
+  // Another range puts the solved frequencies elsewhere, so a false resonance would move. The first ones of this box lie at 469 Hz and above.
+  const size = { w: .6, h: 1.2, d: .5 }, at = [[[.1, .25, 0]], [[.15, -.35, -.5]]], element = .076, one = freeStanding(size, at, wavenumber(1000), element), other = freeStanding(size, at, wavenumber(1230), element);
+  for (let f = 5; f <= 990; f += 1) one.forEach((g, i) => { const a = C.of(g(wavenumber(f))), b = C.of(other[i](wavenumber(f))); assert.ok(a.minus(b).size < .03, `${f} Hz, source ${i}: ${a.minus(b).size}`); });
+});
+
+test('a free-standing ported box adds cone and rear port with their own level and delay', () => {
+  // The flows come from the solver, already checked above for the wall. Each is weighted with the time-domain values and summed here;
+  // the second port, there to catch a mix-up of ports, takes the value of its own place from the boundary elements.
+  const tube = length => ({ segments: [{ length, area: .0013, perimeter: .128 }], outerEnd: .013, innerEnd: .013 }), base = { ...vented({ ql: null }), ducts: [tube(.12), tube(.2)] }, k = f => 2 * PI * f / base.air.speed;
+  const [cone, first, second, rest] = freeStanding(cabinet, [[[.02, -.127, 0]], [[0, .127, -.227]], [[0, 0, -.227]], [[0, 0, -.227]]], k(1010));
+  hundreds.forEach((f, i) => {
+    const r = box.respond({ ...base, space: { cone, rest, ports: [first, second] }, reference: 50 }, f, 2.83), wall = box.respond({ ...base, reference: 50 }, f, 2.83), [a, b] = r.portFlows.map(p => C.of(p.outer)), scale = 2 * PI * f * base.air.density / (2 * PI) / box.reference;
+    const sum = C.of(r.coneFlow).times(C.of(grid.low[i])).plus(a.times(C.of(grid.rear[i]))).plus(b.times(C.of(second(k(f))))); within(r.spl, 20 * Math.log10(sum.size * scale), .35, `total at ${f} Hz`);
+    within(r.splCone, 20 * Math.log10(C.of(r.coneFlow).times(C.of(grid.low[i])).size * scale), .3, `cone at ${f} Hz`); within(r.splWall, wall.spl, 1e-9);
+  });
+});
+
+test('a published thin panel agrees within 1.3 dB from 400 Hz to 1 kHz', () => {
+  // Skogberg (2006), figure 45, points 1 and 2, read off the plot again. 20 mm thickness assumed. Measured 1.3 m away: by the time-domain solver that adds 0.6 dB at 63 Hz and 0.1 to 0.4 dB from 400 to 600 Hz.
+  const measured = [[400, 3.3, 2.9], [500, 6.2, 5.1], [600, 7.3, 6.1], [700, 9.5, 8.3], [800, 10.8, 9.8], [900, 10.2, 9.3], [1000, 9.7, 8.9]], [centre, below] = freeStanding({ w: .2, h: .34, d: .02 }, [[[0, 0, 0]], [[0, -.085, 0]]], wavenumber(1000));
+  for (const [f, one, two] of measured) { within(20 * Math.log10(2 * C.of(centre(wavenumber(f))).size), one, 1.3, `centre, ${f} Hz`); within(20 * Math.log10(2 * C.of(below(wavenumber(f))).size), two, 1.3, `below, ${f} Hz`); }
+});

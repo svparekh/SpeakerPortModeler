@@ -59,10 +59,12 @@ function makeApp({ theme, systemDark = true, asOpened = false } = {}) {
   };
   const start = 'rebuildInputs(); resize(); buildViews(); refresh(); loop();';
   const instrumented = script.replace(start,
-    'globalThis.api={plaster,state,calculate,effective,portLength,radiusAt,profile,pathAt,frustumVolume,peakFlow,lengthResult,speakerDistance,speakerRadius,speakerProfile,areaBounds,measure,refresh,rebuildInputs,model,planes,sectionMats,wallMat,panelMat,document,portSliceArea,rearOpening,obstructionOverlap,meshCrosses,meshPrepare,pipeResonance,geometryError,endLength,portGap,openingToArea,addPort,throatArea,cabinetGaps,mouthGap,imageDistances,mouthPoint,roomEnd,roomError,boundaryGain,nearestMode,toRoom,exportBuild,importBuild,roomGroup,flow,flowMesh,flowOut,pistonField,ringField,stepFlow,stepTracer,advanceFlow,sound,soundSlices,stepSound,clearSound,advanceSound,furnishedModes,sampleRoom,itemImages,itemGap,mouthHit,itemVolume,decayTime,addItem,newItem,duct,response,get skippedHoles(){return skippedHoles;}}; ' + start);
+    'globalThis.api={plaster,state,calculate,effective,portLength,radiusAt,profile,pathAt,frustumVolume,peakFlow,lengthResult,speakerDistance,speakerRadius,speakerProfile,areaBounds,measure,refresh,rebuildInputs,model,planes,sectionMats,wallMat,panelMat,document,portSliceArea,rearOpening,obstructionOverlap,meshCrosses,meshPrepare,pipeResonance,geometryError,endLength,portGap,openingToArea,addPort,throatArea,cabinetGaps,mouthGap,imageDistances,mouthPoint,roomEnd,roomError,boundaryGain,nearestMode,toRoom,exportBuild,importBuild,roomGroup,flow,flowMesh,flowOut,pistonField,ringField,stepFlow,stepTracer,stepRings,ringScale,flowAt,eddiesAt,advanceFlow,sound,soundSlices,stepSound,clearSound,advanceSound,furnishedModes,sampleRoom,itemImages,itemGap,mouthHit,itemVolume,decayTime,addItem,newItem,duct,response,get skippedHoles(){return skippedHoles;}}; ' + start);
   assert.notEqual(instrumented, script);
-  vm.createContext(context); for (const { f, code } of modules) vm.runInContext(code, context, { filename: f });
-  vm.runInContext(instrumented, context, { filename: 'assets/js/app.js' });
+  // Looking up Math in the sandbox is very slow, so the scripts get it as an argument.
+  const run = (code, filename) => vm.runInContext('(Math => {' + code + '\n})(Math);', context, { filename });
+  vm.createContext(context); for (const { f, code } of modules) run(code, f);
+  run(instrumented, 'assets/js/app.js');
   context.api.listeners = listeners; context.api.stored = stored;
   // Runs queued animation frames other than the render loop.
   context.api.flushFrames = () => frames.splice(0).forEach(f => { if (f && f.name !== 'loop') f(); });
@@ -615,9 +617,9 @@ test('mouth flow matches the analytic piston solutions', () => {
   a.pistonField(slot, ...at); sum.forEach((x, k) => near(a.flowOut[k], x, .01));
 });
 test('a vortex ring has the thin-ring velocity on its axis', () => {
-  const a = makeApp(); startFlow(a); const [q] = a.flow.sources[0], ring = { circulation: 1000, stroke: 1e3, w: 0 }, R = q.radius * Math.SQRT2;
+  const a = makeApp(); startFlow(a); const [q] = a.flow.sources[0], ring = { circulation: 1000, stroke: 1e3, u: 0, v: 0, w: 0, grow: 1 }, R = q.radius * Math.SQRT2;
   for (const w of [R, 2 * R]) { a.ringField(q, ring, 0, 0, w); near(a.flowOut[2] / (1000 * R * R / (2 * Math.hypot(R, w) ** 3)), 1, .04); }
-  ring.w = 8 * q.radius; a.ringField(q, ring, 0, 0, ring.w); near(a.flowOut[2] / (1000 / (2 * R)) * 2, 1, .06); // half faded, halfway along
+  for (const r of [5.9, 6.1]) { a.ringField(q, ring, r * R * .6, 0, r * R * .8); near(a.flowOut[2] / (1000 * R * R / 4 / (r * R) ** 3 * (3 * .64 - 1)), 1, .06); } // near and far formulas meet at the dipole
 });
 const ringTravel = a => Math.max(0, ...a.flow.sources[0][0].rings.filter(r => !r.forming).map(r => r.w / a.flow.sources[0][0].radius));
 test('rings are pulled back into a flared mouth and do not pile up', () => {
@@ -636,6 +638,49 @@ test('rings follow the jet formation criterion', () => {
     a.state.speakers[0].exc = target / ratio; a.refresh(); for (const s of a.flow.sources[0]) s.rings = [];
     a.flow.phase = 0; run(2.99); assert.equal(ringTravel(a) > 2, escapes, String(target));
   }
+});
+test('air turns along the walls instead of crossing them', () => {
+  const a = makeApp(); a.addPort(); a.state.room.on = true; const run = startFlow(a), { box } = a.state, { min, max } = a.flow.inside;
+  run(2.4); let raw = 0, left = 0; assert.ok(a.flow.sources[1][0].rings.length);
+  // Speed through the side, top, bottom and back of the cabinet, with and without the correction.
+  for (let i = 0; i < 12; i++) for (let j = 0; j < 12; j++) for (const [k, side] of [['x', 0], ['x', 1], ['y', 0], ['y', 1], ['z', 1]]) {
+    const at = {}, others = ['x', 'y', 'z'].filter(n => n !== k); at[k] = side ? max[k] : min[k]; others.forEach((n, m) => at[n] = min[n] + (max[n] - min[n]) * ([i, j][m] + .5) / 12);
+    if (a.state.ports.some(p => k === 'z' && Math.hypot(at.x - p.x, at.y - p.h) < p.r * p.outside + p.thick)) continue; // inside a port
+    const n = ['x', 'y', 'z'].indexOf(k), walls = a.flow.walls[1], v = a.flowAt(1, at.x, at.y, at.z)[n]; a.flow.walls[1] = null; const w = a.flowAt(1, at.x, at.y, at.z)[n]; a.flow.walls[1] = walls;
+    left += v * v; raw += w * w;
+  }
+  assert.ok(Math.sqrt(left / raw) < .03, `${Math.sqrt(left / raw)} of the flow through the walls is left`);
+  // The view with a wall close to the outside mouth: air spreads sideways along it.
+  a.state.room.z = box.d / 2 + a.state.port.shift + 80; a.refresh(); a.flow.phase = Math.PI / 2; a.stepFlow(); const q = a.flow.sources[0][0], z = q.center.z + 78;
+  const [x, y, w] = a.flowAt(0, q.center.x + 2 * q.radius, q.center.y, z); assert.ok(Math.abs(w) < .1 * Math.hypot(x, y), `${[x, y, w]}`);
+});
+test('a ring spreads out and stops in front of a wall', () => {
+  const run = gap => {
+    const a = makeApp(); a.state.port.outside = 1; a.state.port.shift = 0; a.state.room.on = true; a.state.room.z = a.state.box.d / 2 + gap; startFlow(a)(1.45);
+    const [q] = a.flow.sources[0], n = Math.round(.03 / (1 / 60 / 100)); let wide = 0, far = 0; const ring = q.rings[0];
+    q.peak = 0; q.rings = [ring]; Object.assign(ring, { forming: false, u: 0, v: 0, w: 40, stroke: 90, circulation: 6e5, grow: 1 }); for (const d of a.flow.ducts) d.peak = 0; for (const c of a.flow.sources[1]) c.peak = 0;
+    for (let i = 0; i < n; i++) { a.stepFlow(); if (q.rings.includes(ring)) { wide = ring.grow; far = ring.w; } } return { wide, far };
+  };
+  const free = run(1500), near = run(120); assert.ok(free.wide < 1.05 && near.wide > 1.3, `${free.wide} ${near.wide}`); assert.ok(near.far < 120 && free.far > near.far, `${free.far} ${near.far}`);
+});
+test('the energy a ring loses goes into its eddies', () => {
+  const a = makeApp(); a.state.port.outside = 1; startFlow(a)(1.45); const [q] = a.flow.sources[0], ring = q.rings[0], c = ring.cloud;
+  const energy = () => (Math.log(40) - 1.75) / 2 * ring.circulation ** 2 * a.ringScale(q, ring) * q.radius, before = energy(), had = c.energy; q.speed = 0; ring.forming = false; const walls = a.flow.walls; a.flow.walls = [null, null];
+  a.stepRings(q, 0, 1e-3); assert.ok(energy() < before); near(c.energy - had, before - energy(), 1e-9 * before); a.flow.walls = walls;
+  // The energy in the cloud's velocities, ½∫u² over its volume, is the energy it was given.
+  Object.assign(c, { size: 20, x: 0, y: 200, z: a.state.box.d + 400, clock: 0, speed: 1000, energy: 1.5 * 1e6 * 5.190 * 20 ** 3 }); a.flow.clouds[0] = [c]; let sum = 0; const n = 24, h = 2 * Math.sqrt(5) * 20 / n, seeds = 6;
+  for (let s = 0; s < seeds; s++) { c.seed = s; for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) for (let k = 0; k < n; k++) { const [u, v, w] = a.eddiesAt(0, c.x + (i - n / 2 + .5) * h, c.y + (j - n / 2 + .5) * h, c.z + (k - n / 2 + .5) * h); sum += (u * u + v * v + w * w) / 2 * h ** 3 / seeds; } }
+  near(sum / c.energy, 1.1, .15); // the changing strength adds a little at the edge
+});
+test('eddies are incompressible and do not blow through a surface', () => {
+  const a = makeApp(); startFlow(a); const { min, max } = a.flow.inside, c = { energy: 1, size: 40, x: max.x - 20, y: (min.y + max.y) / 2, z: max.z - 60, clock: .3, seed: 5, speed: 1000 }; a.flow.clouds = [[], [c]];
+  let through = 0, div = 0, shear = 0; const e = .01, v = (x, y, z) => Array.from(a.eddiesAt(1, x, y, z));
+  for (let i = 0; i < 200; i++) {
+    const y = c.y + 50 * Math.sin(i * 1.7), z = c.z + 50 * Math.sin(i * 2.3); through = Math.max(through, Math.hypot(...v(max.x - 1e-3, y, z)));
+    const x = max.x - 1 - 60 * Math.abs(Math.sin(i * .9)), d = [[e, 0, 0], [0, e, 0], [0, 0, e]].map((s, k) => { const p = v(x + s[0], y + s[1], z + s[2]), m = v(x - s[0], y - s[1], z - s[2]); return p.map((t, n) => (t - m[n]) / (2 * e)); });
+    div += Math.abs(d[0][0] + d[1][1] + d[2][2]); shear += Math.abs(d[0][1]) + Math.abs(d[1][2]) + Math.abs(d[2][0]);
+  }
+  assert.ok(through < 1, String(through)); assert.ok(div < .01 * shear, `${div} ${shear}`);
 });
 test('tracers move by the calculated flow and stay out of walls', () => {
   const a = makeApp(); a.state.room.on = true; Object.assign(a.state.room, { z: 113.5 + 46 + 60 }); Object.assign(a.state.port, { outside: 1, inside: 1, straight: 400, shift: 20 }); a.state.box.d = 700; a.state.room.z = 450;
@@ -878,4 +923,12 @@ test('drivers are saved in the browser, loaded, replaced, removed and exchanged 
   Object.assign(d, { maker: 'Me', model: 'One', fs: 40 }); findButton(p, 'Save to library').onclick(); d.fs = 41; findButton(p, 'Save to library').onclick(); assert.equal(names().filter(n => n === 'Me One').length, 1);
   findButton(p, 'Clear driver').onclick(); assert.equal(d.fs, null); pick('Me One'); assert.equal(d.fs, 41); a.response.importDriver('d.json', JSON.stringify({ format: 'speaker-driver', version: 1, driver: { ...d, fs: 33 } })); assert.equal(d.fs, 33);
   findButton(p, 'Remove from library').onclick(); assert.ok(!names().includes('Me One')); a.stored.set('drivers', '[{"fs":"x"},5]'); a.response.buildInputs(); assert.equal(names().length, 3);
+});
+test('a free-standing speaker uses the modelled box, and older files stay in a large wall', () => {
+  const a = makeApp(); openResponse(a); const $ = id => a.document.getElementById(id), s = a.state.simulation; $('simExample').onclick(); const wall = a.response.last.result.rows, f3 = a.response.last.sum.f3; assert.equal(s.space, 'In a large wall');
+  s.space = 'Free-standing'; a.response.buildInputs(); a.response.update(); const { result, sum } = a.response.last; const at = result.rows.findIndex(r => r.f > 45); near(result.rows[at].splCone, wall[at].splCone - 6.02, .15); near(result.rows[at].splPort, wall[at].splPort - 6.02, .15);
+   near(sum.f3, f3, 1e-9); assert.ok(sum.step > 100 && sum.step < 700, 'step ' + sum.step); assert.equal($('simCharts').children.length, 8);
+  const cone = result.system.space.cone; a.response.update(); assert.equal(a.response.last.result.system.space.cone, cone); a.state.box.w += 60; a.response.update(); assert.ok(a.response.last.sum.step < sum.step);
+  a.state.speakers[0].x = 200; a.response.update(); assert.match($('simEmptyText').textContent, /past the edge of the front/); a.state.speakers[0].x = 0;
+  const old = JSON.parse(a.exportBuild()); assert.equal(old.state.simulation.space, 'Free-standing'); delete old.state.simulation.space; a.importBuild(JSON.stringify(old)); assert.equal(a.state.simulation.space, 'In a large wall');
 });

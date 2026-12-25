@@ -1,9 +1,10 @@
 /* Coupled driver, enclosure and ports at small signal. All values SI; voltage in is RMS and every output phasor is RMS unless its name says peak.
    system: { air, driver: from solveDriver, count, series, kind: 'Ported' | 'Sealed' | 'Passive radiator' | 'Infinite baffle', volume, compliance: factor on the box
    compliance for filling (1 = none), ducts, ql, qa: loss factors at the tuning (null = lossless), qp: extra port loss (null = only what the port model
-   computes), sourceResistance, radiator: from solveRadiator, for a passive radiator box }. count identical drivers share one box; series of them are in series in each parallel string.
-   Assumes uniform box pressure (box dimensions well under a quarter wavelength), radiation into half space, and a listener far away on axis. The air load
-   beyond the mass in Mms, cone breakup, baffle diffraction, the acoustic coupling between cone and port, and the path difference between cone and port are left out. */
+   computes), sourceResistance, radiator: from solveRadiator, for a passive radiator box, space: null for a
+   speaker flush in an infinite wall, or for a free-standing one { cone, ports: one each, rest }, functions of the wavenumber from diffraction.js }. count identical drivers share one box; series of them are in series in each parallel string.
+   Assumes uniform box pressure (box dimensions well under a quarter wavelength) and a listener far away on axis. The air load
+   beyond the mass in Mms, cone breakup, the acoustic coupling between cone and port, and, in an infinite wall, the path difference between cone and port are left out. */
 (function (root) {
   'use strict';
   const node = typeof module === 'object', { add, sub, mul, scale, inv, div, abs, arg } = node ? require('./complex.js') : root.SPM.complex;
@@ -57,10 +58,12 @@
     });
     // What the box opening puts out: air from the ports or motion of the passive radiators.
     const portFlow = passive ? mul(pressure, passive) : add([0, 0], ...portFlows.map(p => p.outer)), leakFlow = mul(pressure, leak), flow = add(coneFlow, portFlow, leakFlow);
-    const at1m = scale([0, 1], w * rho / (2 * Math.PI)), far = mul(at1m, flow);
+    const at1m = scale([0, 1], w * rho / (2 * Math.PI)), wall = mul(at1m, flow), { space } = system, k = w / air.speed; // wall: heard with everything flush in an infinite wall
+    const step = space ? space.cone(k) : [1, 0], rest = space ? space.rest(k) : [1, 0], coneFar = mul(at1m, mul(coneFlow, step));
+    const portFar = mul(at1m, space && ports.length ? add([0, 0], ...portFlows.map((p, i) => mul(p.outer, space.ports[i](k)))) : mul(portFlow, rest)), far = add(coneFar, portFar, mul(at1m, mul(leakFlow, rest)));
     return {
       f, w, impedance: total, current, coilCurrent, velocity, excursionPeak: abs(velocity) / w * Math.SQRT2, coneFlow, pressure, portFlows, portFlow, leakFlow, far,
-      spl: level(far), splCone: level(mul(at1m, coneFlow)), radiatorPeak: passive ? abs(portFlow) / (system.radiator.count * system.radiator.sd) / w * Math.SQRT2 : NaN, splPort: ports.length || passive ? level(mul(at1m, portFlow)) : NaN, phase: arg(far),
+      spl: level(far), splWall: level(wall), step: 20 * Math.log10(abs(step)), splCone: level(coneFar), radiatorPeak: passive ? abs(portFlow) / (system.radiator.count * system.radiator.sd) / w * Math.SQRT2 : NaN, splPort: ports.length || passive ? level(portFar) : NaN, phase: arg(far),
       inputPower: voltage * current[0], coilPower: count * abs(coilCurrent) ** 2 * d.re
     };
   }
@@ -80,10 +83,10 @@
     });
     return { rows, fb, closed: input.kind === 'Sealed' ? closedBox(input) : null, system, voltage };
   }
-  /* Frequencies where the response falls the given number of dB below a level, moving down from the top: the highest such crossing under the start. */
+  /* Frequency where the response, as in an infinite wall, falls below a level, moving down from the top: the highest such crossing under the start. */
   function cutoff(rows, floor, start) {
-    for (let i = rows.length - 1; i > 0; i--) if (rows[i].f <= start && rows[i].spl >= floor && rows[i - 1].spl < floor) {
-      const a = rows[i - 1], b = rows[i], t = (floor - a.spl) / (b.spl - a.spl); return a.f * (b.f / a.f) ** t;
+    for (let i = rows.length - 1; i > 0; i--) if (rows[i].f <= start && rows[i].splWall >= floor && rows[i - 1].splWall < floor) {
+      const a = rows[i - 1], b = rows[i], t = (floor - a.splWall) / (b.splWall - a.splWall); return a.f * (b.f / a.f) ** t;
     }
     return null;
   }

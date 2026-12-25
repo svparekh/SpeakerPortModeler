@@ -1,5 +1,3 @@
-Document references you used through the process. Update docs as you go
-
 # Agent Instructions
 
 ## Core Principles
@@ -67,5 +65,7 @@ Before finishing, confirm that:
 - No unnecessary complexity or unrelated modifications were introduced.
 - Relevant tests and checks pass, or limitations are reported honestly.
 - Calculations, if any, have been independently checked for correctness and precision.
+- References you used through the process are documented in a file.
+- Update the relevant documentation as you go
 
 Briefly summarize what changed, what was verified, and any remaining limitations.
