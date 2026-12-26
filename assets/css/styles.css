@@ -434,7 +434,7 @@
       color: var(--fg)
     }
 
-    .eq math + math {
+    .eq math+math {
       margin-top: 6px
     }
 

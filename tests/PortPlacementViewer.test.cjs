@@ -192,27 +192,30 @@ test('two-cylinder depth controls the step, clearance and displaced volume', () 
   near(a.speakerDistance({ x: s.x + 40, y: s.h, z: 1 }, s), 10);
 });
 
+/* How many faces meet at each edge of a mesh; 2 everywhere means it is closed. */
+function edgeCounts(mesh) {
+  const positions = mesh.geometry.getAttribute('position'), indices = mesh.geometry.index, edges = new Map();
+  const vertex = i => [positions.getX(i), positions.getY(i), positions.getZ(i)].map(v => Math.round(v * 10000)).join(',');
+  for (let i = 0; i < indices.count; i += 3) {
+    const points = [0, 1, 2].map(j => vertex(indices.getX(i + j)));
+    if (new Set(points).size < 3) continue;
+    for (let j = 0; j < 3; j++) {
+      const edge = [points[j], points[(j + 1) % 3]].sort().join('|');
+      edges.set(edge, (edges.get(edge) || 0) + 1);
+    }
+  }
+  return [...edges.values()];
+}
 test('speaker meshes have closed ends and participate in section rendering', () => {
   const a = makeApp(), s = a.state.speakers[0];
   for (const shape of ['Trapezoid', 'Cylinder', 'Two cylinders']) {
     s.shape = shape; a.refresh();
-    // The closed solid is on the sectioned-only layer; an open shell and the driver are shown instead of it.
-    const mesh = a.model.children.find(o => o.geometry?.type === 'LatheGeometry' && o.layers.mask === 4);
-    assert.ok(mesh);
-    assert.ok(a.model.children.some(o => o.geometry?.type === 'LatheGeometry' && o.layers.mask === 2 && o.material === mesh.material));
-    assert.equal(mesh.material.transparent, false);
-    const positions = mesh.geometry.getAttribute('position'), indices = mesh.geometry.index;
-    const vertex = i => [positions.getX(i), positions.getY(i), positions.getZ(i)].map(v => Math.round(v * 10000)).join(',');
-    const edges = new Map();
-    for (let i = 0; i < indices.count; i += 3) {
-      const points = [0, 1, 2].map(j => vertex(indices.getX(i + j)));
-      if (new Set(points).size < 3) continue;
-      for (let j = 0; j < 3; j++) {
-        const edge = [points[j], points[(j + 1) % 3]].sort().join('|');
-        edges.set(edge, (edges.get(edge) || 0) + 1);
-      }
-    }
-    assert.ok([...edges.values()].every(count => count === 2));
+    // The closed solids are on the sectioned-only layer; an open shell and the driver are shown instead of them.
+    const section = group => a.model.children.filter(o => o.userData.group === group && o.layers.mask === 4), solids = [...section('speaker0'), ...section('driver0')];
+    assert.equal(solids.length, 2);
+    assert.ok(a.model.children.some(o => o.geometry?.type === 'LatheGeometry' && o.layers.mask === 2 && o.material === solids[0].material));
+    assert.equal(solids[0].material.transparent, false);
+    for (const mesh of solids) assert.ok(edgeCounts(mesh).every(count => count === 2));
     const profile = a.speakerProfile(s);
     assert.deepEqual(Array.from(profile[0]), [0, 0]);
     assert.deepEqual(Array.from(profile.at(-1)), [0, s.depth]);
@@ -221,6 +224,25 @@ test('speaker meshes have closed ends and participate in section rendering', () 
   assert.equal(a.panelMat.polygonOffset, true);
 });
 
+test('the drawn driver is connected and its cut faces follow the moving cone', () => {
+  const a = makeApp(), s = a.state.speakers[0]; a.flow.count = 50;
+  // Outline of a lathe as [radius, depth], where the mesh is now.
+  const line = mesh => { const at = mesh.geometry.getAttribute('position'), n = mesh.geometry.parameters.points.length; return Array.from({ length: n }, (_, i) => [Math.hypot(at.getX(i), at.getZ(i)), at.getY(i) - mesh.position.z]); };
+  const same = (p, q) => { near(p[0], q[0], 1e-4); near(p[1], q[1], 1e-4); };
+  const check = () => {
+    const parts = a.coneParts.filter(c => c.speaker === s), [cap, cone] = parts.filter(c => !c.base).map(c => line(c.mesh)), [surround, driver, recess] = parts.filter(c => c.base).map(c => line(c.mesh));
+    same(cap.at(-1), cone[0]); same(cone.at(-1), surround[0]);
+    // The hatched driver starts with exactly the visible front; the recess begins at the back of that skin.
+    const front = [...cap, ...cone.slice(1), ...surround.slice(1)]; front.forEach((p, i) => same(driver[i], p));
+    front.forEach((_, i) => { same(recess[i], driver.at(-1 - i)); assert.ok(recess[i][1] > driver[i][1]); });
+    for (const c of parts.filter(c => c.mesh.layers.mask === 4)) assert.ok(edgeCounts(c.mesh).every(count => count === 2));
+    assert.deepEqual(recess.slice(front.length).map(([r, d]) => [Math.round(r * 1e3), Math.round(d * 1e3)]), Array.from(a.speakerProfile(s).slice(1), ([r, d]) => [Math.round(r * 1e3), Math.round(d * 1e3)]));
+    return front[0][1];
+  };
+  for (const change of [{}, { shape: 'Cylinder' }, { shape: 'Two cylinders', outerDepth: 0 }, { outerDepth: 5 }, { depth: 6 }, { cone: 300 }]) { Object.assign(s, change); a.refresh(); check(); }
+  Object.assign(s, { shape: 'Trapezoid', depth: 80, cone: 112 }); a.refresh(); const rest = check();
+  startFlow(a); while (a.flow.drive.cone < .5) a.stepFlow(); near(check() - rest, s.exc * a.flow.drive.cone, 1e-4);
+});
 test('STL multiplier scales imported dimensions and can be changed repeatedly', async () => {
   const a = makeApp();
   const cabinet = () => a.document.getElementById('cabinet');

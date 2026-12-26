@@ -16,7 +16,7 @@
     /* The port being edited and positioned; calculations use every port. */
     get port() { return this.ports[this.activePort]; },
     /* Speaker location: cabinet center from the left wall and the wall behind it, base height above the floor. */
-    room: { on: true, w: 4000, l: 5000, h: 2400, x: 1200, z: 600, y: 500, turn: 0, absorb: 10 },
+    room: { on: false, w: 4000, l: 5000, h: 2400, x: 1200, z: 600, y: 500, turn: 0, absorb: 10 },
     /* Obstructions in the room, described at newItem. */
     furniture: [],
     slice: { x: { on: false, v: 0, flip: false }, h: { on: false, v: 211, flip: false }, d: { on: false, v: 113, flip: false } },
@@ -879,7 +879,7 @@
   const planes = [0, 1, 2].map(() => new THREE.Plane(new THREE.Vector3(1, 0, 0), 1e8));
   /* Cut faces: each slice plane first marks the pixels where it passes through a solid (an odd number of surfaces
      lies behind it), then a hatched quad on the plane is drawn only where that mark is set. The marking and the
-     hatch are done once per part (cabinet, port, each speaker) so each cut face takes that part's color. */
+     hatch are done once per part (cabinet, port, each speaker's recess and driver) so each cut face takes that part's color. */
   const hatch = (() => {
     const c = document.createElement('canvas'); c.width = c.height = 32; const g = c.getContext('2d');
     g.fillStyle = '#ffffff'; g.fillRect(0, 0, 32, 32); g.strokeStyle = '#7a7a7a'; g.lineWidth = 3; g.beginPath();
@@ -906,7 +906,7 @@
   for (const mat of [wallMat, panelMat]) {
     mat.envMapIntensity = .6; mat.polygonOffset = true; mat.polygonOffsetFactor = 1; mat.polygonOffsetUnits = 1;
   }
-  const coneMat = material(0x2c3134, 1, .7, .1), capMat = material(0x3a4145, 1, .32, .35), rubberMat = material(0x17191a, 1, .85), frameMat = material(0x4a5357, 1, .3, .8);
+  const coneMat = material(0x3b4449, 1, .42, .45), capMat = material(0x465157, 1, .26, .55), rubberMat = material(0x1b1f21, 1, .6), frameMat = material(0x4a5357, 1, .3, .8);
   const plateMat = material(0x343b3f, 1, .5, .55);
   /* One material per colored item (port or speaker), kept across redraws. */
   const colorMats = new WeakMap();
@@ -1059,21 +1059,26 @@
   }
   function drawSpeaker(s, i) {
     if (!s.recess || s.depth === 0) return;
-    const points = speakerProfile(s).map(([r, d]) => new THREE.Vector2(r, d));
-    // The closed recess is only sectioned; the visible shell leaves its front open for the driver.
-    const lathe = (profile, mat, layer) => {
-      const mesh = add(new THREE.LatheGeometry(profile, 96), mat, undefined, 'speaker' + i);
+    const lathe = (profile, mat, layer, group = 'speaker' + i) => {
+      const mesh = add(new THREE.LatheGeometry(profile.map(([r, d]) => new THREE.Vector2(r, d)), 96), mat, undefined, group);
       mesh.rotation.x = -Math.PI / 2; mesh.position.set(s.x, s.h, 0); mesh.layers.set(layer); return mesh;
     };
-    lathe(points, colorMat(s), 2); lathe(points.slice(1), colorMat(s), 1);
-    // Display-only driver. Depth is positive into the cabinet; everything stays within the opening radius R.
+    // Display-only driver as [radius, depth] outlines that share their end points. Depth is positive into the cabinet; everything stays within the opening radius R.
     const R = speakerRadius(s, 0), cone = Math.min(s.cone / 2, R * .95), step = s.shape === 'Two cylinders' && s.outerDepth > 0 ? s.outerDepth : Infinity;
-    const dish = Math.min(cone * .42, s.depth * .5, step), roll = cone * .09, curve = (n, at) => Array.from({ length: n + 1 }, (_, k) => new THREE.Vector2(...at(k / n)));
-    const cap = lathe(curve(12, t => [cone * .3 * Math.sin(t * Math.PI / 2), dish * .9 - cone * .13 * Math.cos(t * Math.PI / 2)]), capMat, 1);
-    const body = lathe(curve(16, t => [cone * (.28 + .58 * t), dish * (1 - t ** 1.25)]), coneMat, 1);
-    const roller = lathe(curve(16, t => [cone * (.86 + .14 * t), -roll * Math.sin(t * Math.PI)]), rubberMat, 1);
-    coneParts.push({ speaker: s, mesh: cap }, { speaker: s, mesh: body }, { speaker: s, mesh: roller, base: roller.geometry.getAttribute('position').array.slice(), inner: cone * .86, outer: cone });
-    lathe([[cone, 0], [cone, -2.2], [R - .6, -2.2], [R, -1.6], [R, 0]].map(([r, d]) => new THREE.Vector2(r, d)), frameMat, 1);
+    const dish = Math.min(cone * .42, s.depth * .5, step), curve = (n, at) => Array.from({ length: n + 1 }, (_, k) => at(k / n));
+    const cap = curve(12, t => [cone * .3 * t, dish - cone * .1 * (1 - t * t)]), body = curve(16, t => [cone * (.3 + .56 * t), dish * (1 - t ** 1.25)]);
+    const roller = curve(16, t => [cone * (.93 - .07 * Math.cos(t * Math.PI)), -cone * .08 * Math.sin(t * Math.PI)]);
+    const frame = [[cone, 0], [cone, -2.2], [R - .6, -2.2], [R, -1.6], [R, 0]];
+    const moving = [lathe(roller, rubberMat, 1)];
+    for (const mesh of [lathe(cap, capMat, 1), lathe(body, coneMat, 1)]) coneParts.push({ speaker: s, mesh });
+    lathe(frame, frameMat, 1); lathe(speakerProfile(s).slice(1), colorMat(s), 1);
+    // Closed solids, only sectioned: the driver as a thin skin, and the rest of the recess behind it.
+    const front = [...cap, ...body.slice(1), ...roller.slice(1)], skin = Math.min(1 + cone * .02, s.depth * .25), back = front.map(([r, d]) => [r, d + skin]);
+    moving.push(lathe([...front, ...frame.slice(1), ...back.slice().reverse()], frameMat, 2, 'driver' + i), lathe([...back, ...speakerProfile(s).slice(1)], colorMat(s), 2));
+    // These bend instead of moving as a whole: the cone's share of the travel falls to zero across the surround and stays zero on the fixed parts.
+    const share = ([r]) => clamp((cone - r) / (cone * .14), 0, 1), still = n => Array(n).fill(0), shares = front.map(share);
+    [roller.map(share), [...shares, ...still(frame.length - 1), ...shares.slice().reverse()], [...shares, ...still(speakerProfile(s).length - 1)]]
+      .forEach((share, k) => coneParts.push({ speaker: s, mesh: moving[k], base: moving[k].geometry.getAttribute('position').array.slice(), share }));
   }
   /* Area horizontal center along the axis the face is laid out on (world X, or depth offset from the middle for
      side faces). Entered values are seen from outside the face, so the back and left faces are mirrored. */
@@ -1746,9 +1751,11 @@
   const flowTick = 1 / 60, flowCount = 4000, flowTrail = 18, flowColors = ['#3f6fe0', '#1fb2d8', '#3cc47c', '#f0bd2c', '#e5382d'];
   /* Viewing controls: slow-motion factor, frequency in Hz (null follows the tuning), number of tracers, trail points. */
   const flowSlows = [1000, 500, 300, 200, 150, 100, 75, 50], flowDefaults = { slow: 100, frequency: null, count: 2400, trail: 12 };
-  const flow = { ...flowDefaults, on: true, running: false, paused: false, tuning: NaN, phase: 0, lag: 0, last: 0, omega: 0, ducts: [], recesses: [], sources: [[], []], walls: [null, null], clouds: [[], []], seed: 0, tracers: [], panel: null, drive: null,
+  const flow = {
+    ...flowDefaults, on: true, running: false, paused: false, tuning: NaN, phase: 0, lag: 0, last: 0, omega: 0, ducts: [], recesses: [], sources: [[], []], walls: [null, null], clouds: [[], []], seed: 0, tracers: [], panel: null, drive: null,
     // Choices for this device, kept between visits. Low quality leaves out the grid along the walls, the layers next to surfaces and the eddies.
-    quality: localStorage.getItem('airflowQuality') === 'Low' ? 'Low' : 'High', accelerate: localStorage.getItem('airflowAcceleration') === 'on', gpu: null };
+    quality: localStorage.getItem('airflowQuality') === 'Low' ? 'Low' : 'High', accelerate: localStorage.getItem('airflowAcceleration') === 'on', gpu: null
+  };
   const flowMesh = (() => {
     // One instance per trail segment; each joins two neighboring points of the same buffer. The last point of a trail has no segment.
     const g = new THREE.InstancedBufferGeometry(), points = new THREE.InstancedInterleavedBuffer(new Float32Array(flowCount * flowTrail * 4), 4);
@@ -1961,7 +1968,8 @@
   const wallReach = 40;
   function wallDistance(region, x, y, z, out) {
     let best = wallReach; out[0] = out[1] = out[2] = 0; const near = (d, a, b, c) => { if (d < best) { best = d; out[0] = a; out[1] = b; out[2] = c; } };
-    if (region) { const { min, max } = flow.inside; near(x - min.x, 1, 0, 0); near(max.x - x, -1, 0, 0); near(y - min.y, 0, 1, 0); near(max.y - y, 0, -1, 0); near(z - min.z, 0, 0, 1); near(max.z - z, 0, 0, -1);
+    if (region) {
+      const { min, max } = flow.inside; near(x - min.x, 1, 0, 0); near(max.x - x, -1, 0, 0); near(y - min.y, 0, 1, 0); near(max.y - y, 0, -1, 0); near(z - min.z, 0, 0, 1); near(max.z - z, 0, 0, -1);
       for (const { x: cx, h, depth, outer, radii: [a, b, c, d] } of flow.recesses) {
         const i = x - cx, j = y - h, r = Math.sqrt(i * i + j * j) || 1e-9; if (z > depth + best || r > Math.max(a, b, d) + best) continue;
         for (const [r0, z0, r1, z1] of [[a, 0, b, outer], [b, outer, c, outer], [c, outer, d, depth], [d, depth, 0, depth]]) {
@@ -2057,10 +2065,10 @@
   }
   /* Moves the drawn cones, true to scale. The surround follows at its inner edge and stays put at the frame. */
   function moveCones() {
-    for (const { speaker: s, mesh, base, inner, outer } of coneParts) {
+    for (const { speaker: s, mesh, base, share } of coneParts) {
       const move = s.active && flow.running ? s.exc * flow.drive.cone : 0; if (!base) { mesh.position.z = -move; continue; }
       const at = mesh.geometry.getAttribute('position');
-      for (let i = 0; i < at.count; i++) at.setY(i, base[3 * i + 1] + move * clamp((outer - Math.hypot(base[3 * i], base[3 * i + 2])) / (outer - inner), 0, 1)); at.needsUpdate = true;
+      for (let i = 0; i < at.count; i++) at.setY(i, base[3 * i + 1] + move * share[i % share.length]); at.needsUpdate = true;
     }
   }
   /* Rebuilds the flow for the current geometry and results. flows are the peak port flows in m³/s, or null without a tuning.
@@ -2272,8 +2280,10 @@
     u.recessStart.value = texels(); for (const s of flow.recesses) list.push(s.x, s.h, s.depth, s.outer, ...s.radii);
     u.itemStart.value = texels(); for (const { lo, hi } of items) list.push(...lo, 0, ...hi, 0);
     set({ modeStart: texels(), modeCount: gpu.modes.length / 12, lastSection: SPM.airflowGpu.samples, recessSides: 4 }); list.push(...gpu.modes); gpu.fill('fixedData', list);
-    set({ recessCount: flow.recesses.length, itemCount: items.length, insideMin: flow.inside.min, insideMax: flow.inside.max, box: new THREE.Vector3(b.w, b.h, b.d), roomOn: r.on, roomSize: new THREE.Vector3(r.w, r.h, r.l), roomAt: new THREE.Vector3(r.x, r.y, r.z), turned: new THREE.Vector2(Math.cos(r.turn * Math.PI / 180), Math.sin(r.turn * Math.PI / 180)),
-      detailed: flow.quality === 'High', gridOn: flow.walls.every(Boolean), viscosity: airViscosity, faint, wallReach, ringCore, integral: .3 });
+    set({
+      recessCount: flow.recesses.length, itemCount: items.length, insideMin: flow.inside.min, insideMax: flow.inside.max, box: new THREE.Vector3(b.w, b.h, b.d), roomOn: r.on, roomSize: new THREE.Vector3(r.w, r.h, r.l), roomAt: new THREE.Vector3(r.x, r.y, r.z), turned: new THREE.Vector2(Math.cos(r.turn * Math.PI / 180), Math.sin(r.turn * Math.PI / 180)),
+      detailed: flow.quality === 'High', gridOn: flow.walls.every(Boolean), viscosity: airViscosity, faint, wallReach, ringCore, integral: .3
+    });
     if (!u.gridOn.value) { set({ gridMin: [0, 0].map(() => new THREE.Vector3()), gridStep: [0, 0].map(() => new THREE.Vector3(1, 1, 1)), gridCells: [0, 0].map(() => new THREE.Vector3(1, 1, 1)), gridStart: [0, 0] }); return; }
     // The faces of both grids in one list, each texel holding the three faces at the low side of a cell and which of them border air.
     let start = 0; const starts = flow.walls.map(({ grid }) => { const from = start; start += grid.cells.reduce((p, n) => p * (n + 1), 1); return from; });
@@ -2537,7 +2547,7 @@
       const stencil = renderer.state.buffers.stencil;
       stencil.setMask(0xff); renderer.clear();
       const meshes = []; model.traverse(o => { if (o.isMesh) meshes.push(o); });
-      const groups = [['cabinet', 0xb8c3c6], ...state.ports.map((p, k) => ['port' + k, p.color]), ...state.speakers.map((s, k) => ['speaker' + k, s.color]), ...state.areas.map((a, k) => ['area' + k, 0x5c666a])];
+      const groups = [['cabinet', 0xb8c3c6], ...state.ports.map((p, k) => ['port' + k, p.color]), ...state.speakers.flatMap((s, k) => [['speaker' + k, s.color], ['driver' + k, 0x66757b]]), ...state.areas.map((a, k) => ['area' + k, 0x5c666a])];
       caps.forEach(c => c.userData.show = c.visible);
       caps.forEach((cap, i) => {
         if (!cap.userData.show) return;

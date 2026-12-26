@@ -23,6 +23,8 @@ A static site with plain scripts, no build step and no server. It is published a
 | Response workspace | `assets/js/simulation.js` | Inputs, unit conversion, charts, results. No equations beyond summaries of a sweep. |
 | 3D model, clearances, room, airflow and sound views | `assets/js/app.js` | Existing program. Works in millimetres. |
 
+The drawn driver is for display only and affects no result. Its cone, cap, surround and frame come from one outline in `drawSpeaker`, which also makes the closed solids that slices hatch: the driver as a skin in gray, and the rest of the recess in the speaker's color. Skin thickness is illustrative.
+
 Files in `physics/` never touch the page, run in Node, and state their inputs, assumptions and limits in their header.
 A response sweep takes about 12 ms, so it runs on the page. A free-standing box adds about 0.1 s, or up to 0.7 s for one over a metre high, when its shape or the parts' positions change. Structural FEM and room solves for larger models should move to a Web Worker,
 with progress and cancelling. WebAssembly or a server is not justified by any current calculation.
