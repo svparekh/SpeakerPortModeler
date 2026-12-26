@@ -19,6 +19,7 @@ A static site with plain scripts, no build step and no server. It is published a
 | Sound around a free-standing box | `assets/js/physics/diffraction.js` | Boundary elements, once per box shape. |
 | Cabinet panels | `assets/js/physics/panel.js` | Lowest bending resonances. |
 | Walls, wall layers and eddies of the airflow view | `assets/js/physics/airflow.js` | Works in any consistent units; the view uses mm and s. |
+| Hardware acceleration of the airflow view | `assets/js/airflow-gpu.js` | Repeats `stepTracer` of `app.js` in a shader. Change both together. |
 | Response workspace | `assets/js/simulation.js` | Inputs, unit conversion, charts, results. No equations beyond summaries of a sweep. |
 | 3D model, clearances, room, airflow and sound views | `assets/js/app.js` | Existing program. Works in millimetres. |
 
@@ -75,16 +76,32 @@ It only draws; no result on the page depends on it. The flow at any point is the
 
 | Part | Method | Checked | Limits |
 |---|---|---|---|
+| What drives it | The cones move at their entered excursion, from rest. Port air is a damped mass on the spring of the box air, pushed only by its pressure; the same equation as the sound view | Exact steady answer in size and phase at three frequencies | Damping set so that port and cone flow are equal at the tuning, as in the air speed estimate. Not the driver's real response, which the Response workspace calculates |
 | Port mouths and driver backs | Closed-form potential flow of a piston | Exact axis solution, numerical integration | One speed across each mouth |
-| Vortex rings | Slug model; each ring moves by its own speed, the port flow and the walls | Thin-ring formula, jet formation criterion | Coaxial with the port until a wall moves them; no tilt |
-| Walls, ports, recesses, furniture | Potential flow on a grid of about 9,000 cells cancels the flow through every surface | Mirror-image solution; under 3% of the flow through the cabinet walls is left | Surfaces at an angle to the grid become steps of one cell (about 12 mm inside, 10 to 30 mm outside) |
+| Vortex rings | Slug model; each ring moves by its own speed, the other rings of its mouth, the port flow and the walls. Its energy is at most what the stroke supplied | Thin-ring formula, jet formation criterion, energy balance of one stroke; momentum of the jet stays at or below what the port supplies at five mouth sizes | Coaxial with the port until a wall moves them; no tilt |
+| Walls, ports, recesses, furniture | Potential flow on a grid of about 9,000 cells cancels the flow through every surface | Mirror-image solution; under 3% of the flow through the cabinet walls is left, 7% at the plane of its back | Surfaces at an angle to the grid become steps of one cell (about 12 mm inside, 10 to 40 mm outside), others move to the nearest cell. Thinner objects count as one cell thick. Up to 16% of the port flow still passes the face of an object close ahead |
 | Air next to a surface | Stokes' laminar layer, or a turbulent layer above a layer Reynolds number of 550 | Laminar one satisfies the equation of motion | Turbulent one uses fits quoted from memory. Outside the ports only the slowing is included, not the lead in time |
 | Eddies | 24 random plane waves with the k^(−5/3) spectrum down to 1/32 of the largest, as the curl of a potential that vanishes at surfaces | Strength, incompressibility, two-thirds law, no flow through walls | Examples with realistic statistics, not a prediction |
-| Strength of the eddies | Receives the energy the rings lose; decays at ½u³/L and spreads with the matching eddy viscosity | Energy passed on exactly; decay against its equation | Rings lose strength over eight mouth radii of travel, **our own rough allowance** |
+| Strength of the eddies | Receives the energy the rings lose, also through the port; decays at ½u³/L and spreads with the matching eddy viscosity | Energy passed on exactly; decay against its equation | Rings lose strength over eight mouth radii of their own travel and break up at 1/e of it, or at twice their width against a wall, **our own rough allowance** |
 
-Not included: separation inside flares, eddies shed by edges and objects, and any effect of turbulence on the port flow. None of it has been compared with a measured flow.
+Not included: air moved by the front of the cones, sound travel time inside the box, separation inside flares, eddies shed by edges and objects, and any effect of turbulence on the port flow. None of it has been compared with a measured flow.
 A full flow solver was not used: a grid the browser can step in real time would have only about five cells across a port, and would blur the jets that the formulas resolve.
-The view takes about 7 to 12 ms per frame, as before. The grids take about 0.1 s after an edit and are left out while a slider moves.
+**Quality and hardware acceleration.** Both are choices for the device, kept in the browser and not in build files. Low quality is the model from before the walls and eddies were added
+(commit 2113afb), but still started by the speakers: rings fade over 16 mouth radii and walls only stop the tracers. Hardware acceleration moves the tracers on the graphics card;
+rings, eddy clouds and wall grids stay on the processor. It needs WebGL 2 with float render targets, and is off until chosen.
+Processor time per step, straight port close to a wall, 2,400 tracers, Ryzen 7 5700X and Radeon RX 5700 XT in Edge:
+
+| | Processor only | Accelerated |
+|---|---|---|
+| High | 8.5 ms | 3.0 ms |
+| Low | 3.4 ms | 0.3 ms |
+| Commit 2113afb | 8.7 ms | – |
+
+It grows with the number of ports: High with two ports took about 18 ms in Node on the processor alone, too slow for 60 frames a second.
+Compared tracer by tracer in Edge over seven set-ups, the two calculations differ by under 0.01 mm after one step. The differences then grow, as they do in any turbulent flow.
+That comparison needs a browser and is not part of the test files. Shader notes: Direct3D's compiler crashes without a message on fixed-count loops and on returns inside loops. The first use takes about 1 s to compile.
+
+The grids take about 0.1 s after an edit and are left out while a slider moves.
 Tests: `tests/Airflow.test.cjs` and the airflow tests in `tests/PortPlacementViewer.test.cjs`.
 
 ### Compared with published measurements

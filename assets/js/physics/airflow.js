@@ -68,7 +68,7 @@
       }
       return out;
     }
-    return { h, cells, faces, open, solve, sample, empty, field: () => ({ phi: new Float32Array(count), faces: empty() }) };
+    return { min, h, cells, faces, open, valid, solve, sample, empty, field: () => ({ phi: new Float32Array(count), faces: empty() }) };
   }
   /* The layer of slowed air on a smooth wall under a flow that swings with amplitude speed. Laminar: Stokes' solution, thickness √(2ν/ω). Above a layer
      Reynolds number of 550: a turbulent layer, with the friction velocity and thickness of Fredsøe and Deigaard's fits. */
@@ -111,6 +111,6 @@
   const integralScale = .3;
   /* How fast turbulence spreads: the eddy viscosity 0.09 k²/ε. */
   function spreading(k, scale) { const u = Math.sqrt(2 * k / 3); return k ? .09 * k * k / (.5 * u ** 3 / (integralScale * scale)) : 0; }
-  const api = { wallGrid, wallLayer, layerSpeed, eddies, decay, spreading };
+  const api = { wallGrid, wallLayer, layerSpeed, eddies, decay, spreading, modes: table };
   if (typeof module === 'object') module.exports = api; else (root.SPM ||= {}).airflow = api;
 })(globalThis);

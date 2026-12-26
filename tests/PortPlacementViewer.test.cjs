@@ -59,13 +59,13 @@ function makeApp({ theme, systemDark = true, asOpened = false } = {}) {
   };
   const start = 'rebuildInputs(); resize(); buildViews(); refresh(); loop();';
   const instrumented = script.replace(start,
-    'globalThis.api={plaster,state,calculate,effective,portLength,radiusAt,profile,pathAt,frustumVolume,peakFlow,lengthResult,speakerDistance,speakerRadius,speakerProfile,areaBounds,measure,refresh,rebuildInputs,model,planes,sectionMats,wallMat,panelMat,document,portSliceArea,rearOpening,obstructionOverlap,meshCrosses,meshPrepare,pipeResonance,geometryError,endLength,portGap,openingToArea,addPort,throatArea,cabinetGaps,mouthGap,imageDistances,mouthPoint,roomEnd,roomError,boundaryGain,nearestMode,toRoom,exportBuild,importBuild,roomGroup,flow,flowMesh,flowOut,pistonField,ringField,stepFlow,stepTracer,stepRings,ringScale,flowAt,eddiesAt,advanceFlow,sound,soundSlices,stepSound,clearSound,advanceSound,furnishedModes,sampleRoom,itemImages,itemGap,mouthHit,itemVolume,decayTime,addItem,newItem,duct,response,get skippedHoles(){return skippedHoles;}}; ' + start);
+    'globalThis.api={plaster,state,calculate,effective,portLength,radiusAt,profile,pathAt,frustumVolume,peakFlow,lengthResult,speakerDistance,speakerRadius,speakerProfile,areaBounds,measure,refresh,rebuildInputs,model,planes,sectionMats,wallMat,panelMat,document,portSliceArea,rearOpening,obstructionOverlap,meshCrosses,meshPrepare,pipeResonance,geometryError,endLength,portGap,openingToArea,addPort,throatArea,cabinetGaps,mouthGap,imageDistances,mouthPoint,roomEnd,roomError,boundaryGain,nearestMode,toRoom,exportBuild,importBuild,roomGroup,flow,flowMesh,flowOut,pistonField,ringField,stepFlow,coneParts,stepTracer,stepRings,ringScale,stepClouds,wallDistance,keepIn,restFlow,flowAt,eddiesAt,advanceFlow,sound,soundSlices,stepSound,clearSound,advanceSound,furnishedModes,sampleRoom,itemImages,itemGap,mouthHit,itemVolume,decayTime,addItem,newItem,duct,response,get skippedHoles(){return skippedHoles;}}; ' + start);
   assert.notEqual(instrumented, script);
   // Looking up Math in the sandbox is very slow, so the scripts get it as an argument.
   const run = (code, filename) => vm.runInContext('(Math => {' + code + '\n})(Math);', context, { filename });
   vm.createContext(context); for (const { f, code } of modules) run(code, f);
   run(instrumented, 'assets/js/app.js');
-  context.api.listeners = listeners; context.api.stored = stored;
+  context.api.listeners = listeners; context.api.stored = stored; context.api.SPM = context.SPM;
   // Runs queued animation frames other than the render loop.
   context.api.flushFrames = () => frames.splice(0).forEach(f => { if (f && f.name !== 'loop') f(); });
   if (!asOpened) { const a = context.api; a.state.room.on = a.flow.on = false; a.rebuildInputs(); a.refresh(); }
@@ -636,12 +636,92 @@ test('rings follow the jet formation criterion', () => {
   a.state.port.outside = 2.5; for (const [target, escapes] of [[.08, false], [.32, true]]) {
     a.state.speakers[0].exc = 1; a.refresh(); const q = a.flow.sources[0][0], ratio = 2 / Math.PI * q.peak / q.area / (a.flow.omega * 2 * q.radius);
     a.state.speakers[0].exc = target / ratio; a.refresh(); for (const s of a.flow.sources[0]) s.rings = [];
-    a.flow.phase = 0; run(2.99); assert.equal(ringTravel(a) > 2, escapes, String(target));
+    a.restFlow(); run(5.99); assert.equal(ringTravel(a) > 2, escapes, target + ': ' + ringTravel(a));
   }
+});
+test('the speakers start the airflow and the box pressure carries it to the port', () => {
+  const a = makeApp(); a.flow.count = 50; startFlow(a); const { flow } = a, [out] = flow.sources[0], back = flow.sources[1].at(-1), wb = 2 * Math.PI * flow.tuning, dt = 1 / 6000;
+  assert.ok(!back.duct && back.axis.z > 0); assert.deepEqual([flow.drive.cone, flow.drive.portFlow, out.speed, back.speed], [0, 0, 0, 0]);
+  // At first the cones move in, and the port has hardly answered.
+  for (let i = 0; i < 12; i++) a.stepFlow(); assert.ok(back.speed > 0 && out.speed > 0); assert.ok(out.speed * out.area < .1 * back.speed * back.area);
+  assert.match(a.flow.panel.readout.textContent, /^Cones moving in\. /);
+  // The drawn cone follows the drive, inward being away from the front.
+  const speaker = a.state.speakers[0], cone = a.coneParts.find(c => c.speaker === speaker && !c.base), rim = a.coneParts.find(c => c.speaker === speaker && c.base), at = rim.mesh.geometry.getAttribute('position');
+  near(cone.mesh.position.z, -speaker.exc * flow.drive.cone, 1e-12); near(at.getY(0) - rim.base[1], speaker.exc * flow.drive.cone, 1e-5); near(at.getY(16) - rim.base[49], 0, 1e-5);
+  for (const f of [null, 90, 30]) {
+    flow.frequency = f; a.refresh(); const [port] = flow.sources[0], w = flow.omega, r = w / wb, n = Math.round(2 * Math.PI / w / dt * 4); for (let i = 0; i < 1500; i++) a.stepFlow();
+    // Steady state against the exact answer of a driven, damped mass on a spring: y / x = 1 / (1 − r² + ir).
+    let re = 0, im = 0, peak = 0; for (let i = 0; i < n; i++) { a.stepFlow(); re += 2 / n * flow.drive.moved * Math.sin(flow.phase); im += 2 / n * flow.drive.moved * Math.cos(flow.phase); peak = Math.max(peak, Math.abs(port.speed)); }
+    const size = (1 - r * r) ** 2 + r * r; near(re, (1 - r * r) / size, .02); near(im, -r / size, .02); near(peak / (Math.abs(port.peak) / port.area), 1, .02);
+  }
+  findButton(a.document.getElementById('flowLegend'), 'Reset').onclick(); assert.equal(flow.drive.cone, 0); assert.ok(flow.sources.flat().every(q => !q.rings.length)); assert.equal(flow.clouds.flat().length, 0);
+  assert.ok(a.coneParts.every(c => c.base || Math.abs(c.mesh.position.z) < 1e-9)); // Reset also returns the drawn cones
+  airflowButton(a).onclick(); assert.ok(a.coneParts.length && a.coneParts.every(c => c.base || c.mesh.position.z === 0));
+});
+test('tracers slow down on surfaces, stay out of solids and are carried by eddies', () => {
+  const a = makeApp(), { flow } = a; a.flow.count = 50; startFlow(a)(1.3); while (Math.min(Math.abs(flow.drive.coneFlow), Math.abs(flow.drive.portFlow)) < .5) a.stepFlow(); const { min, max } = flow.inside, [duct] = flow.ducts, speaker = a.state.speakers.find(s => s.recess), dt = 1 / 6000, swing = flow.drive.portFlow / flow.share;
+  const clear = () => { flow.clouds = [[], []]; }, speed = t => { const c = { duct: null, ...t }; const pace = a.stepTracer(c, dt, swing); return { ...c, pace }; }, y = (min.y + max.y) / 2; clear();
+  // On a wall at rest, nearly free 5 mm away; behind the surface it is treated as on it.
+  const free = x => Math.hypot(...a.flowAt(1, x, y + 60, 150)); assert.ok(free(max.x) > 60, String(free(max.x))); assert.ok(speed({ region: 1, x: max.x, y: y + 60, z: 150 }).pace < 1e-6); assert.ok(speed({ region: 1, x: max.x - 5, y: y + 60, z: 150 }).pace > .9 * free(max.x - 5));
+  assert.equal(a.wallDistance(1, max.x + 3, y, 150, []), 0); const beside = speed({ region: 0, x: a.state.box.w / 2 + 30, y: 321, z: a.state.box.d - 20 }); assert.ok(beside.pace < 5000 && Math.abs(beside.x) < 1000);
+  // Inside a port, slower next to its wall.
+  const inPort = u => speed({ duct, s: duct.L / 2, u, v: 0 }).pace; duct.eddies = 0; assert.ok(inPort(1) < 1e-6 && inPort(.999) < .5 * inPort(0) && inPort(0) > 1000);
+  // The side of a pipe and the back of a driver recess are surfaces that nothing passes.
+  const mid = duct.body[20], out = a.state.port.r + a.state.port.thick; assert.ok(a.keepIn(1, { x: mid.p.x + out - 1, y: mid.p.y, z: mid.p.z })); assert.ok(!a.keepIn(1, { x: mid.p.x + out + 1, y: mid.p.y, z: mid.p.z }));
+  const way = [], behind = { x: speaker.x, y: speaker.h, z: speaker.depth }; assert.ok(a.keepIn(1, { ...behind, z: behind.z - 1 })); near(a.wallDistance(1, behind.x, behind.y, behind.z + 2, way), 2, 1e-9); assert.deepEqual(way.map(v => Math.round(v)), [0, 0, 1]);
+  // A cloud of eddies moves tracers, in the open and in the port.
+  const at = { region: 1, x: 40, y, z: 170 }, calm = speed(at), cloud = { energy: 5.19 * 40 ** 3 * 1.5e6, size: 40, x: 40, y, z: 170, clock: .2, seed: 3, speed: 1000 }; flow.clouds = [[], [cloud]]; const moved = speed(at), eddy = a.eddiesAt(1, at.x, at.y, at.z);
+  near(moved.x - calm.x, eddy[0] * dt, 1e-9); near(moved.y - calm.y, eddy[1] * dt, 1e-9); assert.ok(Math.hypot(...eddy) > 100);
+  const still = speed({ duct, s: duct.L / 2, u: .3, v: 0 }); duct.eddies = 1.5e7; const shaken = speed({ duct, s: duct.L / 2, u: .3, v: 0 }); assert.ok(Math.hypot(shaken.u - still.u, shaken.v - still.v) > 1e-3);
+  // Once its ring is gone it drifts with the air and dies out.
+  const flowThere = Array.from(a.flowAt(1, at.x, at.y, at.z)), had = cloud.energy; a.stepClouds(1, dt); near(cloud.x - 40, flowThere[0] * dt, 1e-9); assert.ok(cloud.energy < had);
+});
+test('eddy energy passes between the port and the rings without loss or gain', () => {
+  const a = makeApp(); a.flow.count = 50; startFlow(a)(1.3); const { flow } = a, [q] = flow.sources[0], { duct } = q, volume = duct.area * duct.L; flow.walls = [null, null];
+  // Blown out: the port loses what the cloud gains.
+  q.rings = []; flow.clouds = [[], []]; duct.eddies = 1e6; q.speed = 5000; a.stepRings(q, 0, 1e-4); const { cloud } = q.rings[0], gained = cloud.energy; assert.ok(gained > 0); near((1e6 - duct.eddies) * volume / gained, 1, .02);
+  // Drawn in: the port gets all of a ring and its cloud.
+  const ring = q.rings[0]; Object.assign(ring, { forming: false, part: 1, formed: 2e5, circulation: 2e5, stroke: 50, w: 20 }); cloud.energy = 1e9; q.speed = 1e-6; // the next stroke starts before it got away
+  const before = duct.eddies * volume, energy = (Math.log(40) - 1.75) / 2 * 4e10 * a.ringScale(q, ring) * q.radius + 1e9;
+  a.stepRings(q, 0, 1e-4); assert.ok(!q.rings.includes(ring)); near((duct.eddies * volume - before) / energy, 1, 1e-6); assert.equal(cloud.energy, 0); assert.equal(cloud.ring, null);
+});
+test('a ring gets no more energy than its stroke supplies, and short strokes do not pile up at the mouth', () => {
+  const a = makeApp(); a.flow.count = 50; Object.assign(a.state.port, { inside: 1, outside: 1 }); startFlow(a)(.1); const { flow } = a, [q] = flow.sources[0]; flow.walls = [null, null]; flow.clouds = [[], []]; q.rings = []; q.duct.eddies = 0;
+  let supplied = 0; const top = q.peak / q.area; for (let t = 0; t < Math.PI; t += .005) { q.speed = top * Math.sin(t); supplied += q.speed ** 3 / 2 * q.area * .005 / flow.omega; a.stepRings(q, 0, .005 / flow.omega); }
+  const [ring] = q.rings; near(((ring.part * (Math.log(40) - 1.75) / 2 * ring.circulation ** 2 * a.ringScale(q, ring) * q.radius) + ring.cloud.energy) / supplied, 1, 1e-6);
+  const b = makeApp(); b.flow.count = 50; b.state.port.outside = 1.7; startFlow(b)(25); const [mouth] = b.flow.sources[0]; assert.ok(mouth.rings.length > 1 && mouth.rings.length < 16, String(mouth.rings.length));
+});
+test('rings and clouds do not pile up, also over imports and in a mouth pushed into a wall', () => {
+  const a = makeApp(); Object.assign(a.state.port, { inside: 1, outside: 1 }); a.state.speakers.forEach(s => s.exc = 3); const run = startFlow(a), count = () => a.flow.sources.flat().reduce((n, q) => n + q.rings.length, 0); run(12); assert.ok(count() < 30, String(count()));
+  const saved = a.exportBuild(); a.flow.clouds.flat().forEach(c => c.speed = 1000); a.importBuild(saved); a.stepFlow(); assert.ok(a.flow.clouds.flat().every(c => !c.ring || a.flow.sources.flat().some(q => q.rings.includes(c.ring))));
+  a.state.room.on = true; a.state.room.z = 60; a.refresh(); for (let i = 0; i < 100; i++) { a.stepFlow(); assert.ok(a.flow.tracers.every(t => [t.x, t.y, t.z].every(x => Math.abs(x) < 1e5))); }
+});
+test('low quality leaves out the walls, layers and eddies, and the choice is kept', () => {
+  const a = makeApp(), { flow } = a; a.state.port.outside = 1; startFlow(a)(1.6); const [q] = flow.sources[0], legend = a.document.getElementById('flowLegend');
+  assert.ok(flow.quality === 'High' && flow.walls.every(Boolean) && flow.clouds.flat().length); assert.equal(a.stored.has('airflowQuality'), false);
+  findButton(legend, 'Low quality').onclick(); assert.equal(a.stored.get('airflowQuality'), 'Low'); assert.ok(flow.walls.every(w => w === null)); assert.equal(flow.drive.cone, 0);
+  startFlow(a)(3); const ring = flow.sources[0][0].rings.find(r => !r.forming), before = ring.circulation; assert.equal(flow.clouds.flat().length, 0); assert.equal(flow.ducts[0].eddies, 0); a.stepFlow(); assert.equal(ring.circulation, before);
+  // Rings fade evenly over 16 mouth radii instead.
+  const one = { circulation: 1000, stroke: 1e3, u: 0, v: 0, w: 8 * q.radius, grow: 1 }; a.ringField(flow.sources[0][0], one, 0, 0, one.w); near(a.flowOut[2] / (1000 / (2 * Math.SQRT2 * q.radius)) * 2, 1, .06);
+  assert.ok(Array.from(flow.tracers).every(t => t.duct || [t.x, t.y, t.z].every(Number.isFinite)));
+  findButton(legend, 'Reset').onclick(); assert.equal(flow.quality, 'Low'); findButton(legend, 'High quality').onclick(); assert.ok(flow.walls.every(Boolean)); assert.equal(a.stored.get('airflowQuality'), 'High');
+});
+test('hardware acceleration hands the tracers over and takes them back, and needs a capable device', () => {
+  const box = a => { let found; const look = e => { for (const c of e.children ?? []) { if (c.children?.[1]?.textContent?.startsWith('Hardware')) found = c.children[0]; look(c); } }; look(a.document.getElementById('flowLegend')); return found; };
+  const a = makeApp(), { flow } = a; startFlow(a)(.2); assert.equal(flow.gpu, null); assert.ok(box(a).disabled); flow.accelerate = true; a.refresh(); assert.equal(flow.gpu, null); // the test page has no graphics card
+  // The shader itself needs a browser; here a stand-in records what is sent to it.
+  const placed = new Map(), sent = {}; let steps = 0, gone = 0; Object.assign(a.SPM.airflowGpu, { supported: () => true, create: () => ({ uniforms: new Proxy({}, { get: (o, k) => o[k] ??= { value: 0 } }), modes: Array(288).fill(0), rows: 63, trails: {}, newest: {}, fill: (k, list) => sent[k] = Array.from(list), place: (i, ...at) => placed.set(i, at), fade() { }, step() { steps++; }, dispose() { gone++; } }) });
+  a.refresh(); a.stepFlow(); const u = flow.gpu.uniforms; assert.equal(steps, 1); assert.equal(placed.size, flow.count);
+  flow.tracers.forEach((t, i) => assert.deepEqual(placed.get(i), t.duct ? [2, t.s, t.u, t.v] : [t.region, t.x, t.y, t.z]));
+  assert.ok(Object.values(sent).flat().every(Number.isFinite)); near(sent.moving[0], flow.sources[0][0].speed, 1e-9); assert.equal(u.ductCount.value, 1); near(sent.fixedData[4 * u.ductStart.value], flow.ducts[0].L, 1e-9);
+  // Every face of the wall grids arrives in its place.
+  const { grid, now } = flow.walls[1], [nx, ny] = grid.cells.map(n => n + 1), at = 4 * (u.gridStart.value[1] + 3 + nx * (5 + ny * 7)); near(sent.grid[at], now[0][3 + nx * (5 + (ny - 1) * 7)], 1e-6); near(sent.grid[at + 2], now[2][3 + (nx - 1) * (5 + (ny - 1) * 7)], 1e-6);
+  placed.clear(); a.addPort(); a.stepFlow(); assert.equal(placed.size, flow.count); // places belong to the old ports
+  flow.accelerate = false; a.refresh(); a.stepFlow(); assert.ok(gone === 1 && flow.gpu === null && steps === 2); assert.ok(flow.tracers.every(t => [t.x, t.y, t.z].every(Number.isFinite)));
 });
 test('air turns along the walls instead of crossing them', () => {
   const a = makeApp(); a.addPort(); a.state.room.on = true; const run = startFlow(a), { box } = a.state, { min, max } = a.flow.inside;
-  run(2.4); let raw = 0, left = 0; assert.ok(a.flow.sources[1][0].rings.length);
+  run(2.4); for (let i = 0; i < 125 && !a.flow.sources[1][0].rings.length; i++) a.stepFlow(); let raw = 0, left = 0; assert.ok(a.flow.sources[1][0].rings.length);
   // Speed through the side, top, bottom and back of the cabinet, with and without the correction.
   for (let i = 0; i < 12; i++) for (let j = 0; j < 12; j++) for (const [k, side] of [['x', 0], ['x', 1], ['y', 0], ['y', 1], ['z', 1]]) {
     const at = {}, others = ['x', 'y', 'z'].filter(n => n !== k); at[k] = side ? max[k] : min[k]; others.forEach((n, m) => at[n] = min[n] + (max[n] - min[n]) * ([i, j][m] + .5) / 12);
@@ -658,14 +738,14 @@ test('a ring spreads out and stops in front of a wall', () => {
   const run = gap => {
     const a = makeApp(); a.state.port.outside = 1; a.state.port.shift = 0; a.state.room.on = true; a.state.room.z = a.state.box.d / 2 + gap; startFlow(a)(1.45);
     const [q] = a.flow.sources[0], n = Math.round(.03 / (1 / 60 / 100)); let wide = 0, far = 0; const ring = q.rings[0];
-    q.peak = 0; q.rings = [ring]; Object.assign(ring, { forming: false, u: 0, v: 0, w: 40, stroke: 90, circulation: 6e5, grow: 1 }); for (const d of a.flow.ducts) d.peak = 0; for (const c of a.flow.sources[1]) c.peak = 0;
+    q.rings = [ring]; Object.assign(ring, { forming: false, formed: 6e5, u: 0, v: 0, w: 40, stroke: 90, circulation: 6e5, grow: 1 }); for (const s of a.flow.sources.flat()) s.full = 0;
     for (let i = 0; i < n; i++) { a.stepFlow(); if (q.rings.includes(ring)) { wide = ring.grow; far = ring.w; } } return { wide, far };
   };
   const free = run(1500), near = run(120); assert.ok(free.wide < 1.05 && near.wide > 1.3, `${free.wide} ${near.wide}`); assert.ok(near.far < 120 && free.far > near.far, `${free.far} ${near.far}`);
 });
 test('the energy a ring loses goes into its eddies', () => {
   const a = makeApp(); a.state.port.outside = 1; startFlow(a)(1.45); const [q] = a.flow.sources[0], ring = q.rings[0], c = ring.cloud;
-  const energy = () => (Math.log(40) - 1.75) / 2 * ring.circulation ** 2 * a.ringScale(q, ring) * q.radius, before = energy(), had = c.energy; q.speed = 0; ring.forming = false; const walls = a.flow.walls; a.flow.walls = [null, null];
+  const energy = () => ring.part * (Math.log(40) - 1.75) / 2 * ring.circulation ** 2 * a.ringScale(q, ring) * q.radius, before = energy(), had = c.energy; q.speed = 0; ring.forming = false; ring.formed = ring.circulation; const walls = a.flow.walls; a.flow.walls = [null, null];
   a.stepRings(q, 0, 1e-3); assert.ok(energy() < before); near(c.energy - had, before - energy(), 1e-9 * before); a.flow.walls = walls;
   // The energy in the cloud's velocities, ½∫u² over its volume, is the energy it was given.
   Object.assign(c, { size: 20, x: 0, y: 200, z: a.state.box.d + 400, clock: 0, speed: 1000, energy: 1.5 * 1e6 * 5.190 * 20 ** 3 }); a.flow.clouds[0] = [c]; let sum = 0; const n = 24, h = 2 * Math.sqrt(5) * 20 / n, seeds = 6;

@@ -914,7 +914,8 @@
   const model = new THREE.Group(); scene.add(model);
   const world = (x, h, d) => new THREE.Vector3(x, h, -d);
   const physical = v => new THREE.Vector3(v.x, v.y, -v.z);
-  function wipe() { while (model.children.length) { const child = model.children[0]; model.remove(child); child.traverse(o => { if (o.geometry && !o.userData.shared) o.geometry.dispose(); }); } }
+  const coneParts = []; // the moving parts of the drawn drivers
+  function wipe() { coneParts.length = 0; while (model.children.length) { const child = model.children[0]; model.remove(child); child.traverse(o => { if (o.geometry && !o.userData.shared) o.geometry.dispose(); }); } }
   function add(geometry, mat, pos, group) { const m = new THREE.Mesh(geometry, mat); if (pos) m.position.copy(pos); if (group) m.userData.group = group; model.add(m); return m; }
   function pathAt(s, p = state.port) {
     const b = state.box, angle = Math.abs(p.angle) * Math.PI / 180, arc = angle * p.radius;
@@ -1062,15 +1063,16 @@
     // The closed recess is only sectioned; the visible shell leaves its front open for the driver.
     const lathe = (profile, mat, layer) => {
       const mesh = add(new THREE.LatheGeometry(profile, 96), mat, undefined, 'speaker' + i);
-      mesh.rotation.x = -Math.PI / 2; mesh.position.set(s.x, s.h, 0); mesh.layers.set(layer);
+      mesh.rotation.x = -Math.PI / 2; mesh.position.set(s.x, s.h, 0); mesh.layers.set(layer); return mesh;
     };
     lathe(points, colorMat(s), 2); lathe(points.slice(1), colorMat(s), 1);
     // Display-only driver. Depth is positive into the cabinet; everything stays within the opening radius R.
     const R = speakerRadius(s, 0), cone = Math.min(s.cone / 2, R * .95), step = s.shape === 'Two cylinders' && s.outerDepth > 0 ? s.outerDepth : Infinity;
     const dish = Math.min(cone * .42, s.depth * .5, step), roll = cone * .09, curve = (n, at) => Array.from({ length: n + 1 }, (_, k) => new THREE.Vector2(...at(k / n)));
-    lathe(curve(12, t => [cone * .3 * Math.sin(t * Math.PI / 2), dish * .9 - cone * .13 * Math.cos(t * Math.PI / 2)]), capMat, 1);
-    lathe(curve(16, t => [cone * (.28 + .58 * t), dish * (1 - t ** 1.25)]), coneMat, 1);
-    lathe(curve(16, t => [cone * (.86 + .14 * t), -roll * Math.sin(t * Math.PI)]), rubberMat, 1);
+    const cap = lathe(curve(12, t => [cone * .3 * Math.sin(t * Math.PI / 2), dish * .9 - cone * .13 * Math.cos(t * Math.PI / 2)]), capMat, 1);
+    const body = lathe(curve(16, t => [cone * (.28 + .58 * t), dish * (1 - t ** 1.25)]), coneMat, 1);
+    const roller = lathe(curve(16, t => [cone * (.86 + .14 * t), -roll * Math.sin(t * Math.PI)]), rubberMat, 1);
+    coneParts.push({ speaker: s, mesh: cap }, { speaker: s, mesh: body }, { speaker: s, mesh: roller, base: roller.geometry.getAttribute('position').array.slice(), inner: cone * .86, outer: cone });
     lathe([[cone, 0], [cone, -2.2], [R - .6, -2.2], [R, -1.6], [R, 0]].map(([r, d]) => new THREE.Vector2(r, d)), frameMat, 1);
   }
   /* Area horizontal center along the axis the face is laid out on (world X, or depth offset from the middle for
@@ -1462,7 +1464,9 @@
       'Share of port i. All ports see the same box pressure, so flow divides by throat area over effective length.'],
     [mrow(mi('v'), mo('='), frac(per('U', 'i'), mrow(At, sup(mi('m'), mn(2)))), mo(','), gap,
       frac(sub(mi('v'), word('throat')), sub(mi('v'), word('mouth'))), mo('='), sup(mi('m'), mn(2))),
-      'Air speed where the bore is m times the throat size; a flare slows the air by m².']
+      'Air speed where the bore is m times the throat size; a flare slows the air by m².'],
+    [mrow(mi('y'), mo('″'), mo('+'), sub(mi('ω'), mi('b')), mi('y'), mo('′'), mo('='), sup(sub(mi('ω'), mi('b')), mn(2)), paren(mi('x'), mo('−'), mi('y')), mo(','), gap, sub(mi('ω'), mi('b')), mo('='), mn(2), mi('π'), fb),
+      'Airflow view: the volume x the cones push into the box and the volume y that has left the ports. The difference is the squeezed air that drives the ports.']
   ];
   const roomEquations = [
     [mrow(droom, mo('='), At, '<munderover>' + mo('∑') + mrow(mi('i'), mo('='), mn(1)) + mn(7) + '</munderover>', frac(mn(1), mrow(mn(4), mi('π'), per('R', 'i')))),
@@ -1657,9 +1661,10 @@
     ['Outside flare mouth/throat', fmt(ko ** 2, 2) + '×']]);
     notes(v, 'velocity', ['Heuristic: assumes the selected cones move in phase at their entered peak excursion at the tuning frequency. Cone diameter is treated as effective piston diameter. Near tuning, cone excursion is at a minimum and port flow is set by the box resonance, so actual port velocity can be higher or lower. Use a simulation with the driver\'s Thiele/Small parameters for design limits.',
       'The 17 m/s mark is about 5% of the speed of sound, the vent limit in Small, Vented-Box Loudspeaker Systems, JAES 21 (1973). 10 m/s is a more cautious mark for quiet ports.',
-      'The Airflow view plays these results in slow motion: each port\'s flow swings between its outward and inward peak at the tuning frequency, and color shows the speed at each point. At another frequency r times the tuning, the cones keep their entered excursion and the port carries 1 / √((1 − r²)² + r²) of the cone flow, a damped box resonance scaled to match this estimate at the tuning. The results in this panel always use the tuning frequency. The view is a simplified flow model, not CFD. Air moves as a plug inside the port, spreads as potential flow beyond the mouths, and leaves a mouth as vortex rings when the stroke is long enough for its size.',
+      'The Airflow view plays these results in slow motion, starting from rest. The cones move first, at their entered excursion, and squeeze or stretch the air in the box. That pressure pushes the air through the ports, which follow about a quarter cycle behind at the tuning and build up to the peak above over the first cycles. Color shows the speed at each point. At another frequency r times the tuning, the cones keep their entered excursion and the port carries 1 / √((1 − r²)² + r²) of the cone flow, a damped box resonance scaled to match this estimate at the tuning. The results in this panel always use the tuning frequency. The view is a simplified flow model, not CFD. Air moves as a plug inside the port, spreads as potential flow beyond the mouths, and leaves a mouth as vortex rings when the stroke is long enough for its size.',
       'Walls, ports, driver recesses and objects in the room turn the air aside, worked out on a grid of about 9,000 cells on each side of the port. A ring that meets a wall slows, spreads along it and breaks up. Air touching a surface is at rest, with a thin slower layer above it.',
-      'Turbulence is drawn as random eddies. How strong they are follows from the energy the rings lose, and they carry off, spread and die out at the usual rate for turbulence. The individual eddies are examples, not a prediction. How quickly a ring breaks up is a rough allowance. Not modeled: air separating from the wall inside a flare, eddies shed by edges and objects, and the smallest eddies. Nothing in the view changes the results in this panel.',
+      'Turbulence is drawn as random eddies. How strong they are follows from the energy the rings lose, and they carry off, spread and die out at the usual rate for turbulence. The individual eddies are examples, not a prediction. How quickly a ring breaks up is a rough allowance. Not modeled: air moved by the front of the cones, air separating from the wall inside a flare, eddies shed by edges and objects, and the smallest eddies. Nothing in the view changes the results in this panel.',
+      'Low quality leaves out the walls, the slower layer and the turbulence; walls then only stop the tracers. It needs about half the processor time. Hardware acceleration moves the tracers on the graphics card with the same calculation.',
       'Sources for the rings: Gharib, Rambod and Shariff, JFM 360 (1998) for the slug model and its four-diameter limit; Holman et al., AIAA Journal 43, 2110 (2005) for when an oscillating jet forms. Eddies: Fung et al., JFM 236 (1992). Turbulent wall layer: Fredsøe and Deigaard, Mechanics of Coastal Sediment Transport (1992).'], velocityEquations);
   }
   /* Persistent summary in the top bar: [label, value, unit, status]. */
@@ -1731,8 +1736,9 @@
     const r = state.room, a = r.turn * Math.PI / 180, dx = r.w / 2 - r.x, dz = r.l / 2 - r.z, turned = (x, y, z) => new THREE.Vector3(x * Math.cos(a) - z * Math.sin(a), y, x * Math.sin(a) + z * Math.cos(a));
     fly(turned(dx, r.h / 2 - r.y, dz).add(new THREE.Vector3(0, 0, -state.box.d / 2)), turned(.75, .75, 1), Math.hypot(r.w, r.h, r.l) / 2, true);
   }
-  /* Airflow view: tracer particles carried by the calculated flow. Every port's flow swings sinusoidally, at the tuning
-     frequency with the peak from the velocity results unless another frequency is chosen, replayed in slow motion. Inside a port the air moves as a plug,
+  /* Airflow view: tracer particles carried by the calculated flow. The speakers start it: their cones swing at the tuning
+     frequency unless another is chosen, squeeze and stretch the air in the box, and its pressure drives the air in the ports, up to the peak from the
+     velocity results. All of it is replayed in slow motion. Inside a port the air moves as a plug,
      U / A(s), slowed next to the wall. Beyond each mouth it follows the potential flow of a uniform piston the size of the mouth, plus vortex
      rings shed on each outward stroke. A correction from a grid turns that flow along walls and objects. The energy the rings lose becomes
      clouds of eddies. Lengths are mm in cabinet coordinates, times are real seconds. */
@@ -1740,7 +1746,9 @@
   const flowTick = 1 / 60, flowCount = 4000, flowTrail = 18, flowColors = ['#3f6fe0', '#1fb2d8', '#3cc47c', '#f0bd2c', '#e5382d'];
   /* Viewing controls: slow-motion factor, frequency in Hz (null follows the tuning), number of tracers, trail points. */
   const flowSlows = [1000, 500, 300, 200, 150, 100, 75, 50], flowDefaults = { slow: 100, frequency: null, count: 2400, trail: 12 };
-  const flow = { ...flowDefaults, on: true, running: false, paused: false, tuning: NaN, phase: 0, lag: 0, last: 0, omega: 0, ducts: [], sources: [[], []], walls: [null, null], clouds: [[], []], seed: 0, tracers: [], panel: null };
+  const flow = { ...flowDefaults, on: true, running: false, paused: false, tuning: NaN, phase: 0, lag: 0, last: 0, omega: 0, ducts: [], recesses: [], sources: [[], []], walls: [null, null], clouds: [[], []], seed: 0, tracers: [], panel: null, drive: null,
+    // Choices for this device, kept between visits. Low quality leaves out the grid along the walls, the layers next to surfaces and the eddies.
+    quality: localStorage.getItem('airflowQuality') === 'Low' ? 'Low' : 'High', accelerate: localStorage.getItem('airflowAcceleration') === 'on', gpu: null };
   const flowMesh = (() => {
     // One instance per trail segment; each joins two neighboring points of the same buffer. The last point of a trail has no segment.
     const g = new THREE.InstancedBufferGeometry(), points = new THREE.InstancedInterleavedBuffer(new Float32Array(flowCount * flowTrail * 4), 4);
@@ -1755,9 +1763,20 @@
       // w packs the fade (whole part, 0–100) and the speed (fraction of 200 m/s).
       vertexShader: `
         #include <clipping_planes_pars_vertex>
-        attribute vec4 head, tail; attribute float age; uniform vec2 view; uniform float top, trail;
+        #ifdef ON_GPU
+          uniform highp sampler2D points; uniform int newest, rows; uniform float longest;
+          vec4 pointAt(int i, int back) { return texelFetch(points, ivec2(i % 64, i / 64 + (newest + back) % ${flowTrail} * rows), 0); }
+        #else
+          attribute vec4 head, tail;
+        #endif
+        attribute float age; uniform vec2 view; uniform float top, trail;
         varying float vSpeed, vAlpha, vSide;
         void main() {
+          #ifdef ON_GPU
+            int tracer = gl_InstanceID / ${flowTrail}, back = gl_InstanceID % ${flowTrail}; vec4 head = pointAt(tracer, back), tail = pointAt(tracer, min(back + 1, ${flowTrail - 1}));
+            // A tracer that starts anew, or was moved by an edit, is not joined to its old place.
+            if (distance(head.xyz, tail.xyz) > 5. + 2. * fract(head.w) * 200000. * longest) { gl_Position = vec4(2., 2., 2., 1.); return; }
+          #endif
           bool atTail = position.x > .5; vec4 at = atTail ? tail : head;
           vec4 mvPosition = modelViewMatrix * vec4(at.xyz, 1.), a = projectionMatrix * modelViewMatrix * vec4(head.xyz, 1.), b = projectionMatrix * modelViewMatrix * vec4(tail.xyz, 1.);
           #include <clipping_planes_vertex>
@@ -1783,7 +1802,7 @@
         }`
     }));
     m.frustumCulled = false; m.visible = false; m.layers.set(1); m.renderOrder = 1; scene.add(m); return m;
-  })();
+  })(), flowMaterials = [flowMesh.material];
   /* A flat opening that air moves through: a port mouth or the back of a driver. axis points into the air it feeds and
      peak is the flow along it, in mm³/s, while the ports blow outward. */
   function flowSource(center, axis, { normal, side, half }, rect, peak, free, reach, duct, rings = []) {
@@ -1820,11 +1839,14 @@
      diameters, and √2 times the mouth radius once formed, which conserves the momentum of the expelled air. */
   const ringCore = .2, ringSpeed = (Math.log(8 / ringCore) - .25) / (4 * Math.PI);
   function ringScale(q, ring) { return (1 + (Math.SQRT2 - 1) * Math.min(1, ring.stroke / (2 * q.radius))) * ring.grow; }
-  /* Kinetic energy of a ring per unit air density, for the same core as its speed. */
-  function ringEnergy(q, ring) { return (Math.log(8 / ringCore) - 1.75) / 2 * ring.circulation ** 2 * ringScale(q, ring) * q.radius; }
+  /* Kinetic energy of a ring per unit air density, for the same core as its speed. part keeps it within what the port supplied, which the slug model
+     exceeds for long strokes. */
+  function ringEnergy(q, ring) { return ring.part * (Math.log(8 / ringCore) - 1.75) / 2 * ring.circulation ** 2 * ringScale(q, ring) * q.radius; }
   function ringCenter(q, ring) { return q.center.clone().addScaledVector(q.normal, ring.u).addScaledVector(q.side, ring.v).addScaledVector(q.axis, ring.w); }
+  /* At low quality rings fade with distance and before a wall instead of losing strength to eddies. */
+  function ringStrength(q, ring) { return ring.circulation * (flow.quality === 'High' ? 1 : clamp(Math.min((q.reach - ring.w) / q.radius, 1 - ring.w / (16 * q.radius)), 0, 1)); }
   function ringField(q, ring, u, v, w) {
-    const k = ringScale(q, ring), core = (ringCore * k * q.radius) ** 2, n = q.edge.length, z = w - ring.w, strength = ring.circulation / (4 * Math.PI); u -= ring.u; v -= ring.v;
+    const k = ringScale(q, ring), core = (ringCore * k * q.radius) ** 2, n = q.edge.length, z = w - ring.w, strength = ringStrength(q, ring) / (4 * Math.PI); u -= ring.u; v -= ring.v;
     const far = Math.sqrt(u * u + v * v + z * z);
     if (far > 6 * k * q.radius) { // a dipole of the same momentum
       const f = strength * q.area * k * k / far ** 3, g = 3 * f * z / far ** 2; flowOut[0] = u * g; flowOut[1] = v * g; flowOut[2] = z * g - f; return;
@@ -1854,10 +1876,12 @@
     return total;
   }
   /* Grows a ring at the mouth while air leaves it. When the stroke ends the ring travels on at its own speed, unless
-     the returning stroke pulls it back in. Walls slow it, widen it and push it aside. A ring loses its strength over eight mouth
+     the returning stroke pulls it back in. Walls slow it, widen it and push it aside, and the other rings
+     of its mouth carry it along. A ring loses its strength over eight mouth
      radii of its own travel, a rough allowance for breaking up; the energy goes into its cloud of eddies. */
   function stepRings(q, region, dt) {
-    const drop = (ring, into) => {
+    const high = flow.quality === 'High', drop = (ring, into) => {
+      if (!high) return;
       const energy = ringEnergy(q, ring) + ring.cloud.energy; ring.cloud.ring = null;
       if (into) { q.duct.eddies += energy / (q.duct.area * q.duct.L); ring.cloud.energy = 0; } else ring.cloud.energy = energy;
     };
@@ -1865,15 +1889,21 @@
       if (!q.rings[0]?.forming) {
         // Rings the return stroke moved back from where they formed have been drawn in again.
         q.rings = q.rings.filter(ring => ring.w > ring.stroke / 2 || drop(ring, true));
-        const cloud = { energy: 0, size: 0, clock: 0, seed: ++flow.seed % 1000, x: 0, y: 0, z: 0 }, ring = { forming: true, u: 0, v: 0, w: 0, stroke: 0, circulation: 0, grow: 1, cloud }; cloud.ring = ring;
-        q.rings.unshift(ring); flow.clouds[region].push(cloud);
+        const cloud = { energy: 0, size: 0, clock: 0, seed: ++flow.seed % 1000, x: 0, y: 0, z: 0 }, ring = { forming: true, u: 0, v: 0, w: 0, stroke: 0, circulation: 0, grow: 1, part: 1, supply: 0, cloud }; cloud.ring = ring;
+        q.rings.unshift(ring); if (high) flow.clouds[region].push(cloud);
       }
       const ring = q.rings[0]; ring.stroke += q.speed * dt; ring.w = Math.min(ring.stroke / 2, .8 * q.reach);
-      if (ring.stroke < 8 * q.radius) ring.circulation += q.speed ** 2 / 2 * dt;
-      ring.cloud.energy += q.duct.eddies * q.speed * q.area * dt; // eddies leaving the port
-    } else if (q.rings[0]) q.rings[0].forming = false;
-    for (const ring of q.rings) {
-      const k = ringScale(q, ring), own = ringSpeed * ring.circulation / (k * q.radius) * dt, before = ringEnergy(q, ring); ring.circulation *= Math.exp(-own / (8 * q.radius)); ring.cloud.energy += before - ringEnergy(q, ring);
+      if (ring.stroke < 8 * q.radius) { ring.circulation += q.speed ** 2 / 2 * dt; ring.supply += q.speed ** 3 / 2 * q.area * dt; } ring.part *= Math.min(1 / ring.part, ring.supply / ringEnergy(q, ring)) || 1;
+      const leaving = q.duct.eddies * Math.min(q.speed * q.area * dt, q.duct.area * q.duct.L); ring.cloud.energy += leaving; q.duct.eddies -= leaving / (q.duct.area * q.duct.L);
+    } else if (q.rings[0]?.forming) { q.rings[0].forming = false; q.rings[0].formed = q.rings[0].circulation; }
+    // Rings of one mouth carry each other along: the axial speed of the others, averaged around each ring.
+    const carried = q.rings.map(ring => {
+      if (!high || ring.forming) return 0; const k = ringScale(q, ring); let sum = 0;
+      for (const other of q.rings) if (other !== ring) for (const [eu, ev] of q.edge) { ringField(q, other, ring.u + k * eu, ring.v + k * ev, ring.w); sum += flowOut[2]; }
+      return sum / q.edge.length * dt;
+    });
+    for (const [i, ring] of q.rings.entries()) {
+      const k = ringScale(q, ring), own = ringSpeed * ring.circulation / (k * q.radius) * dt + carried[i], before = ringEnergy(q, ring); if (high) { ring.circulation *= Math.exp(-Math.max(0, own) / (8 * q.radius)); const lost = before - ringEnergy(q, ring); ring.cloud.energy += lost; ring.supply -= lost; }
       if (!ring.forming) {
         pistonField(q, k * q.half[0], 0, ring.w); ring.w += own + flowOut[2] * q.speed * dt;
         const walls = flow.walls[region]; if (walls) {
@@ -1882,13 +1912,14 @@
             const [x, y, z] = ['x', 'y', 'z'].map(i => c[i] + k * (eu * q.normal[i] + ev * q.side[i])), out = walls.grid.sample(walls.now, x, y, z, flowVelocity);
             const along = [q.normal, q.side, q.axis].map(e => out[0] * e.x + out[1] * e.y + out[2] * e.z); along.forEach((x, i) => move[i] += x / n * dt); wider += (along[0] * eu + along[1] * ev) / Math.hypot(eu, ev) / n * dt;
           }
-          ring.u += move[0]; ring.v += move[1]; ring.w = Math.min(ring.w + move[2], q.reach); ring.grow = Math.max(.5, ring.grow + wider * ring.grow / (k * q.radius));
+          ring.u += move[0]; ring.v += move[1]; ring.w = Math.min(ring.w + move[2], q.reach); const old = ring.grow; ring.grow = Math.max(.5, old + wider * old / (k * q.radius)); ring.circulation *= Math.sqrt(old / ring.grow); // same energy
         }
       }
       const c = ringCenter(q, ring), cloud = ring.cloud; cloud.x = c.x; cloud.y = c.y; cloud.z = c.z; cloud.size = Math.max(cloud.size, k * q.radius);
     }
-    // One spread to twice its width against a wall breaks up.
-    q.rings = q.rings.filter(ring => ring.forming || (ring.w > 0 && ring.w < 16 * q.radius && ring.grow < 2) || drop(ring, ring.w <= 0));
+    // One spread to twice its width against a wall, down to 1/e of its strength, or too slow to see breaks up.
+    const lasts = ring => !high || (ring.grow < 2 && ring.circulation > ring.formed / Math.E && ringSpeed * ring.circulation / (ringScale(q, ring) * q.radius) > faint);
+    q.rings = q.rings.filter(ring => ring.forming || (ring.w > 0 && ring.w < 16 * q.radius && lasts(ring)) || drop(ring, ring.w <= 0));
   }
   /* Clouds of eddies: a round patch of turbulence around each ring. At distance r its speed is (1 − r²/5)² of that in the middle, in units of the ring's
      size; cloudVolume and cloudWidth are the volume integral and the variance along an axis of the energy, its square. It spreads, dies out, and drifts with
@@ -1930,11 +1961,18 @@
   const wallReach = 40;
   function wallDistance(region, x, y, z, out) {
     let best = wallReach; out[0] = out[1] = out[2] = 0; const near = (d, a, b, c) => { if (d < best) { best = d; out[0] = a; out[1] = b; out[2] = c; } };
-    if (region) { const { min, max } = flow.inside; near(x - min.x, 1, 0, 0); near(max.x - x, -1, 0, 0); near(y - min.y, 0, 1, 0); near(max.y - y, 0, -1, 0); near(z - min.z, 0, 0, 1); near(max.z - z, 0, 0, -1); }
+    if (region) { const { min, max } = flow.inside; near(x - min.x, 1, 0, 0); near(max.x - x, -1, 0, 0); near(y - min.y, 0, 1, 0); near(max.y - y, 0, -1, 0); near(z - min.z, 0, 0, 1); near(max.z - z, 0, 0, -1);
+      for (const { x: cx, h, depth, outer, radii: [a, b, c, d] } of flow.recesses) {
+        const i = x - cx, j = y - h, r = Math.sqrt(i * i + j * j) || 1e-9; if (z > depth + best || r > Math.max(a, b, d) + best) continue;
+        for (const [r0, z0, r1, z1] of [[a, 0, b, outer], [b, outer, c, outer], [c, outer, d, depth], [d, depth, 0, depth]]) {
+          const dr = r1 - r0, dz = z1 - z0, t = clamp(((r - r0) * dr + (z - z0) * dz) / (dr * dr + dz * dz || 1), 0, 1), across = r - r0 - t * dr, along = z - z0 - t * dz, gap = Math.hypot(across, along); if (gap && gap < best) near(gap, across / gap * i / r, across / gap * j / r, along / gap);
+        }
+      }
+    }
     else {
       const face = z - state.box.d; let inMouth = false;
       for (const q of flow.sources[0]) if (!q.free) { const u = x - q.center.x, v = y - q.center.y, a = u * q.normal.x + v * q.normal.y, b = u * q.side.x + v * q.side.y; if (q.rect ? Math.abs(a) < q.half[0] && Math.abs(b) < q.half[1] : Math.hypot(a, b) < q.half[0]) inMouth = true; }
-      if (!inMouth) near(face, 0, 0, 1);
+      if (!inMouth && face >= 0) near(face, 0, 0, 1);
       if (state.room.on) {
         const r = state.room, q = toRoom({ x, y, z }), a = r.turn * Math.PI / 180, cos = Math.cos(a), sin = Math.sin(a), turned = (d, i, j, k) => near(d, i * cos - k * sin, j, -i * sin - k * cos);
         turned(q.x, 1, 0, 0); turned(r.w - q.x, -1, 0, 0); turned(q.z, 0, 0, 1); turned(r.l - q.z, 0, 0, -1); turned(q.y, 0, 1, 0); turned(r.h - q.y, 0, -1, 0);
@@ -1952,7 +1990,11 @@
       } else { const r = Math.hypot(u, v) || 1e-9; a = u * (1 - half[0] / r); b = v * (1 - half[0] / r); }
       const gap = Math.hypot(a, b, along); if (gap < best && gap) near(gap, (a * e.x + b * f.x + along * t.x) / gap, (a * e.y + b * f.y + along * t.y) / gap, (a * e.z + b * f.z + along * t.z) / gap);
     }
-    return best;
+    return Math.max(0, best); // a point pushed into a surface counts as on it
+  }
+  /* An object thinner than a grid cell would fall between the cell centers, so it counts as one cell thick. */
+  function inThinItem(at, cell) {
+    const q = toRoom(at); return state.furniture.some(f => { const { lo, hi } = itemBounds(f); return [q.x, q.y, q.z].every((v, i) => Math.abs(v - (lo[i] + hi[i]) / 2) <= Math.max(hi[i] - lo[i], cell) / 2); });
   }
   /* The grids that turn the flow along the walls: the air in the cabinet, and the air around the outside mouths. Each holds the correction for the full port
      flow, for the full cone flow, and for the rings as they are now. */
@@ -1967,8 +2009,9 @@
         keys.forEach((k, i) => { const lo = Math.min(...corners.map(c => c[k])), hi = Math.max(...corners.map(c => c[k])); if (lo > min[i]) { min[i] = lo; closed[i][0] = true; } if (hi < max[i]) { max[i] = hi; closed[i][1] = true; } });
       }
     }
-    const size = min.map((m, i) => max[i] - m), h = Math.cbrt(size[0] * size[1] * size[2] / 9000), cells = size.map(x => clamp(Math.round(x / h), 4, 60));
-    const grid = wallGrid({ min, max, cells, closed, solid: (x, y, z) => !flowOpen(region, { x, y, z }) }), step = Math.max(...grid.h);
+    const size = min.map((m, i) => max[i] - m); if (Math.min(...size) <= 0) return null; // a mouth inside a room wall
+    const h = Math.cbrt(size[0] * size[1] * size[2] / 9000), cells = size.map(x => clamp(Math.round(x / h), 4, 60));
+    const grid = wallGrid({ min, max, cells, closed, solid: (x, y, z) => !flowOpen(region, { x, y, z }) || (!region && r.on && inThinItem({ x, y, z }, h)) }), step = Math.max(...grid.h);
     // Air passes freely through the openings themselves; everywhere else on a surface the correction cancels the flow through it.
     const local = (q, [x, y, z]) => { const a = x - q.center.x, c = y - q.center.y, d = z - q.center.z; return [q.normal, q.side, q.axis].map(e => a * e.x + c * e.y + d * e.z); };
     const mouths = grid.faces.map(f => sources.find(q => { const [u, v, w] = local(q, f.at); return Math.abs(w) < .75 * step && (q.rect ? Math.abs(u) < q.half[0] && Math.abs(v) < q.half[1] : Math.hypot(u, v) < q.half[0]); }));
@@ -1980,28 +2023,58 @@
     return { grid, ports: steady(sources.filter(q => q.duct)), cones: steady(sources.filter(q => !q.duct)), rings: grid.field(), local, mouths, through, now: grid.empty(), calm: true };
   }
   /* Updates the correction for the current speeds and rings. Rings move little in a tick, so a few sweeps every other tick keep up with them. */
-  function stepWalls(region, swing) {
+  function stepWalls(region) {
     const walls = flow.walls[region]; if (!walls) return;
-    const { grid, ports, cones, rings, now } = walls, r = (flow.frequency ?? flow.tuning) / flow.tuning, share = r / Math.hypot(1 - r * r, r) * swing, back = r * swing, moving = flow.sources[region].filter(q => q.rings.length);
-    if ((moving.length || !walls.calm) && (walls.turn = !walls.turn)) {
+    const { grid, ports, cones, rings, now } = walls, { portFlow, coneFlow } = flow.drive, moving = flow.sources[region].filter(q => q.rings.length);
+    if (!moving.length) { if (!walls.calm) { rings.phi.fill(0); rings.faces.forEach(f => f.fill(0)); walls.calm = true; } }
+    else if ((walls.turn = !walls.turn)) {
       grid.solve(rings, grid.faces.map((f, i) => {
         if (walls.mouths[i]) return 0; let sum = 0;
         for (const q of moving) { const at = walls.local(q, f.at); for (const ring of q.rings) { ringField(q, ring, ...at); sum -= walls.through(q, f); } }
         return sum;
-      }), 6); walls.calm = !moving.length;
+      }), 6); walls.calm = false;
     }
-    for (let a = 0; a < 3; a++) { const to = now[a], p = ports[a], c = cones[a], m = rings.faces[a]; for (let i = 0; i < to.length; i++) to[i] = share * p[i] + back * c[i] + m[i]; }
+    for (let a = 0; a < 3; a++) { const to = now[a], p = ports[a], c = cones[a], m = rings.faces[a]; for (let i = 0; i < to.length; i++) to[i] = portFlow * p[i] + coneFlow * c[i] + m[i]; }
+  }
+  /* Everything at rest, before the speakers start to move. */
+  function restFlow() {
+    flow.phase = 0; flow.clouds = [[], []]; for (const d of flow.ducts) d.eddies = 0; for (const q of flow.sources.flat()) q.rings = [];
+    flow.drive = { swell: 0, cone: 0, coneFlow: 0, moved: 0, rate: 0, portFlow: 0, size: 0, angle: 0 };
+  }
+  /* The cones follow the signal at their entered excursion, building up over the first cycles. The port air is a mass on the spring of the box air, pushed
+     only by its pressure, which is in proportion to cone − moved: moved″ + ω_b moved′ = ω_b² (cone − moved), as in the sound view. cone is the
+     inward cone position and moved the outward port air, as shares of the entered excursion's volume. The flows are shares of their peak at the tuning. */
+  function stepDrive(dt) {
+    if (!dt) return;
+    const m = flow.drive, wb = 2 * Math.PI * flow.tuning, parts = Math.ceil(Math.max(wb, flow.omega) * dt / .01), h = dt / parts, from = m.cone;
+    for (let i = 0; i < parts; i++) {
+      flow.phase += flow.omega * h; m.swell += (1 - m.swell) * Math.min(1, .7 * flow.omega / (2 * Math.PI) * h); m.cone = m.swell * Math.sin(flow.phase);
+      m.rate = (m.rate + h * wb * wb * (m.cone - m.moved)) / (1 + h * wb); m.moved += h * m.rate;
+    }
+    flow.phase %= 2 * Math.PI; m.coneFlow = (m.cone - from) / dt / wb; m.portFlow = m.rate / wb;
+    // Size and phase of the port flow as a swing of its steady peak, for the layer on the port wall.
+    const now = m.portFlow / flow.share, ahead = (wb * (m.cone - m.moved) - m.rate) / flow.omega / flow.share; m.size = Math.hypot(now, ahead); m.angle = Math.atan2(now, ahead);
+  }
+  /* Moves the drawn cones, true to scale. The surround follows at its inner edge and stays put at the frame. */
+  function moveCones() {
+    for (const { speaker: s, mesh, base, inner, outer } of coneParts) {
+      const move = s.active && flow.running ? s.exc * flow.drive.cone : 0; if (!base) { mesh.position.z = -move; continue; }
+      const at = mesh.geometry.getAttribute('position');
+      for (let i = 0; i < at.count; i++) at.setY(i, base[3 * i + 1] + move * clamp((outer - Math.hypot(base[3 * i], base[3 * i + 2])) / (outer - inner), 0, 1)); at.needsUpdate = true;
+    }
   }
   /* Rebuilds the flow for the current geometry and results. flows are the peak port flows in m³/s, or null without a tuning.
      During a live edit the flow around walls waits for the final value. */
   function setFlow(flows, frequency, top, live) {
-    const old = flow.sources, panel = flow.panel, moving = !!flows && flows.every(U => U > 0);
+    const old = flow.sources, panel = flow.panel, moving = !!flows && flows.every(U => U > 0); if (!flow.running) restFlow();
     $('flowLegend').hidden = !flow.on; flow.running = flowMesh.visible = flow.on && moving; if (!flow.on) return;
     panel.body.hidden = !moving; panel.warning.hidden = moving;
     if (!moving) { panel.warning.textContent = flows ? 'No airflow. Select a speaker with excursion under Air velocity.' : 'No airflow. A valid tuning estimate is required.'; return; }
-    const b = state.box, inside = cabinetBox().expandByScalar(-b.t);
+    setAcceleration(); const b = state.box, inside = cabinetBox().expandByScalar(-b.t);
+    // A driver recess is two stretches, split at depth outer, each going evenly from one radius to another.
+    flow.recesses = state.speakers.filter(s => s.recess && s.depth > 0).map(s => { const two = s.shape === 'Two cylinders', a = s.diam / 2, b = s.shape === 'Cylinder' ? a : s.rear / 2; return { x: s.x, h: s.h, depth: s.depth, outer: two ? s.outerDepth : s.depth, radii: [a, two ? a : b, b, b] }; });
     flow.tuning = frequency; flow.inside = inside; flowMesh.material.uniforms.top.value = top;
-    flow.ducts = state.ports.map((p, i) => {
+    const oldPorts = flow.ducts.map(d => d.p); flow.ducts = state.ports.map((p, i) => {
       const L = portLength(p), n = 40; return {
         // A mouth recessed into the back continues straight to the outer face.
         p, L, start: Math.min(0, p.shift), area: throatArea(p), full: flows[i] * 1e9, peak: flows[i] * 1e9, slab: L / n, eddies: old[0].find(q => q.duct.p === p)?.duct.eddies ?? 0, clock: 0, travel: 0,
@@ -2014,25 +2087,27 @@
       const reach = inner ? Math.min(...['x', 'y', 'z'].map(k => Math.abs(axis[k]) < 1e-9 ? Infinity : ((axis[k] > 0 ? inside.max : inside.min)[k] - q.p[k]) / axis[k])) : state.room.on ? mouthGap(d.p) + d.start : Infinity;
       return flowSource(q.p, axis, sectionFrame(q, s, d.p, false), isRect(d.p), inner ? -d.peak : d.peak, inner || !outsideFlanged(d.p), reach, d, old[+inner].find(q => q.duct?.p === d.p)?.rings);
     };
-    // The driver backs push the same total flow into the cabinet that the ports let out, as the velocity estimate assumes.
+    // The driver backs push air into the cabinet. At the tuning their peak flow equals that of the ports, as the velocity estimate assumes.
     const cones = state.speakers.filter(s => s.active && s.cone * s.exc > 0), axes = { normal: new THREE.Vector3(1, 0, 0), side: new THREE.Vector3(0, 1, 0) };
     const backs = cones.map(s => {
       const depth = s.recess ? s.depth : 0, r = s.recess ? speakerRadius(s, depth) : s.cone / 2;
       return flowSource(new THREE.Vector3(s.x, s.h, Math.max(b.t, depth)), new THREE.Vector3(0, 0, 1), { ...axes, half: [r, r] }, false, peakFlow([s], frequency) * 1e9, false, Infinity, null);
     });
     flow.sources = [flow.ducts.map((d, i) => mouth(d, i, false)), [...flow.ducts.map((d, i) => mouth(d, i, true)), ...backs]];
-    flow.walls = [0, 1].map(region => live ? null : buildWalls(region));
+    flow.walls = [0, 1].map(region => live || flow.quality !== 'High' ? null : buildWalls(region)); if (!flow.walls.every(Boolean)) flow.walls = [null, null];
+    for (const c of flow.clouds.flat()) if (c.ring && !flow.sources.flat().some(q => q.rings.includes(c.ring))) c.ring = null; // its port is gone
     // Tracers keep their place through edits unless their port is gone or the edit put them inside something.
-    for (const t of flow.tracers) if (t.duct) { t.duct = flow.ducts.find(d => d.p === t.duct.p); if (!t.duct || t.s > t.duct.L || t.s < t.duct.start) t.life = 0; } else if (t.life && !flowOpen(t.region, t)) t.life = 0;
+    if (flow.gpu) { sendShape(); if (flow.ducts.length !== oldPorts.length || flow.ducts.some((d, i) => d.p !== oldPorts[i])) for (const t of flow.tracers) t.life = 0; }
+    else for (const t of flow.tracers) if (t.duct) { t.duct = flow.ducts.find(d => d.p === t.duct.p); if (!t.duct || t.s > t.duct.L || t.s < t.duct.start) t.life = 0; } else if (t.life && !flowOpen(t.region, t)) t.life = 0;
     panel.scale.replaceChildren();
     for (const v of [0, 10, 17, top]) { const tick = node('span', '', v === top ? v + ' m/s' : String(v)); tick.style.left = v / top * 100 + '%'; if (!v) tick.style.transform = 'none'; if (v === top) tick.style.transform = 'translateX(-100%)'; panel.scale.append(tick); }
     applyFlow(); if (flow.paused) stepFlow(0);
   }
-  /* Applies the viewing controls. Away from the tuning the cones keep their entered excursion, so their flow follows
+  /* Applies the viewing controls and finds the steady peaks. Away from the tuning the cones keep their entered excursion, so their flow follows
      the frequency ratio r. The port then carries 1 / √((1 − r²)² + r²) of the cone flow: the box resonance, damped so
      that both flows are equal at the tuning, as the velocity estimate assumes. Port speed is highest at the tuning. */
   function applyFlow() {
-    const frequency = flow.frequency ?? flow.tuning, r = frequency / flow.tuning, share = r / Math.hypot(1 - r * r, r);
+    const frequency = flow.frequency ?? flow.tuning, r = frequency / flow.tuning, share = flow.share = r / Math.hypot(1 - r * r, r);
     flow.omega = 2 * Math.PI * frequency;
     for (const d of flow.ducts) d.peak = d.full * share;
     for (const region of flow.sources) for (const q of region) q.peak = q.full * (q.duct ? share : r);
@@ -2042,8 +2117,8 @@
     flow.panel.controls.forEach(show => show()); showThroat(); dirty = true;
   }
   function showThroat() {
-    const d = flow.ducts[state.activePort], v = d.peak / d.area / 1000, now = v * Math.sin(flow.phase);
-    flow.panel.readout.textContent = (state.ports.length > 1 ? d.p.name + ' throat' : 'Throat') + ': ' + fmt(Math.abs(now)) + ' m/s ' + (now >= 0 ? 'out' : 'in') + ', peak ' + fmt(v);
+    const d = flow.ducts[state.activePort], v = d.peak / d.area / 1000, now = d.full * flow.drive.portFlow / d.area / 1000;
+    flow.panel.readout.textContent = 'Cones moving ' + (flow.drive.coneFlow >= 0 ? 'in' : 'out') + '. ' + (state.ports.length > 1 ? d.p.name + ' throat' : 'Throat') + ': ' + fmt(Math.abs(now)) + ' m/s ' + (now >= 0 ? 'out' : 'in') + ', steady peak ' + fmt(v);
   }
   /* The panel of a simulated view: legend, playback buttons and controls. It is built once, so that edits elsewhere never
      interrupt a slider or lose focus. apply runs after every control change. */
@@ -2063,13 +2138,18 @@
   }
   function playbackControl(panel, view) { return panel.control('Playback speed', () => [0, flowSlows.length - 1], () => flowSlows.indexOf(view.slow), () => view.slow + '× slower', v => view.slow = flowSlows[v]); }
   function buildFlowPanel() {
-    const p = flow.panel = viewPanel('flowLegend', flow, 'Air speed', () => { for (let i = 0; i < 4; i++) stepFlow(); dirty = true; }, () => { Object.assign(flow, flowDefaults); applyFlow(); }, applyFlow);
+    const p = flow.panel = viewPanel('flowLegend', flow, 'Air speed', () => { for (let i = 0; i < 4; i++) stepFlow(); dirty = true; }, () => { Object.assign(flow, flowDefaults); restFlow(); moveCones(); applyFlow(); }, applyFlow);
     p.bar.style.background = 'linear-gradient(90deg,' + flowColors.join(',') + ')';
-    p.controls.push(playbackControl(p, flow),
+    const keep = (key, value) => { try { localStorage.setItem(key, value); } catch { } }; // private windows may refuse; the choice then lasts until the page closes
+    const row = node('div', 'flow-pick'), levels = ['High', 'Low'], qualities = levels.map(v => button(row, v + ' quality', () => { flow.quality = v; keep('airflowQuality', v); restFlow(); refresh(); })); row.setAttribute('role', 'group'); row.setAttribute('aria-label', 'Simulation quality'); p.picks.append(row);
+    const gpuRow = node('label', 'check flow-row'), box = node('input'), able = SPM.airflowGpu.supported(renderer); box.type = 'checkbox'; box.disabled = !able; box.onchange = () => { flow.accelerate = box.checked; keep('airflowAcceleration', box.checked ? 'on' : 'off'); refresh(); };
+    gpuRow.append(box, node('span', '', able ? 'Hardware acceleration' : 'Hardware acceleration (not available here)'));
+    p.controls.push(() => { qualities.forEach((b, i) => { const on = flow.quality === levels[i]; b.className = on ? 'active' : ''; b.setAttribute('aria-pressed', String(on)); }); box.checked = able && flow.accelerate; }, playbackControl(p, flow),
       p.control('Frequency', () => [Math.min(10, Math.floor(flow.tuning)), Math.max(120, Math.ceil(2 * flow.tuning))], () => flow.frequency ?? flow.tuning,
         () => flow.frequency === null ? fmt(flow.tuning) + ' Hz (tuning)' : flow.frequency + ' Hz', v => flow.frequency = Math.abs(v - flow.tuning) <= .5 ? null : v),
       p.control('Tracers', () => [500, flowCount], () => flow.count, () => String(flow.count), v => flow.count = v),
       p.control('Trail length', () => [2, flowTrail], () => flow.trail, () => fmt(flow.trail / flowDefaults.trail * 100, 0) + '%', v => flow.trail = v));
+    p.rows.append(gpuRow);
   }
   /* True where a tracer may start: in open air, clear of the port bodies, recesses and walls. */
   function flowOpen(region, at) {
@@ -2102,14 +2182,14 @@
     if (isRect(t.duct.p)) { t.u = 2 * Math.random() - 1; t.v = 2 * Math.random() - 1; }
     else { const r = Math.sqrt(Math.random()), a = 2 * Math.PI * Math.random(); t.u = r * Math.cos(a); t.v = r * Math.sin(a); }
   }
-  /* Moves one tracer by dt seconds (midpoint rule, eddies in one step) and returns its speed in mm/s. */
+  /* Moves one tracer by dt seconds (midpoint rule, eddies in one step) and returns its speed in mm/s. swing is the port flow as a share of its steady peak. */
   function stepTracer(t, dt, swing) {
     const d = t.duct;
     if (d) {
       const s0 = clamp(t.s, 0, d.L), m = radiusAt(s0, d.p) / d.p.r, peak = d.peak / (d.area * m * m), rect = isRect(d.p), [hx, hy] = sectionHalf(s0, d.p, false), wide = d.p.dir === 'Up' || d.p.dir === 'Down' ? [hx, hy] : [hy, hx];
-      const y = rect ? Math.min((1 - Math.abs(t.u)) * wide[0], (1 - Math.abs(t.v)) * wide[1]) : (1 - Math.hypot(t.u, t.v)) * wide[0], layer = wallLayer(peak, flow.omega, airViscosity);
+      const y = flow.quality !== 'High' ? Infinity : rect ? Math.min((1 - Math.abs(t.u)) * wide[0], (1 - Math.abs(t.v)) * wide[1]) : (1 - Math.hypot(t.u, t.v)) * wide[0], layer = wallLayer(peak, flow.omega, airViscosity);
       // Next to the wall the flow is slower and ahead in time.
-      const pace = y > 12 * layer.thickness ? swing : layerSpeed(layer, y, Math.atan2(swing, Math.cos(flow.phase)));
+      const pace = y > 12 * layer.thickness ? swing : flow.drive.size * layerSpeed(layer, y, flow.drive.angle);
       const speed = s => -d.peak * pace / (d.area * (radiusAt(clamp(s, 0, d.L), d.p) / d.p.r) ** 2), v = speed(t.s + speed(t.s) * dt / 2);
       t.s += v * dt;
       const R = Math.sqrt(d.area / Math.PI), rough = Math.hypot(Math.sqrt(2 * d.eddies / 3), layer.friction * Math.exp(-((y / layer.thickness) ** 2))); let across = 0;
@@ -2126,7 +2206,7 @@
     const from = [t.x, t.y, t.z]; let [a, b, c] = flowAt(t.region, t.x, t.y, t.z), y = NaN;
     if (Math.hypot(a, b, c) * dt > .3) [a, b, c] = flowAt(t.region, t.x + a * dt / 2, t.y + b * dt / 2, t.z + c * dt / 2); // mm; shorter steps need no midpoint
     const fast = Math.hypot(a, b, c);
-    if (fast > 50) { // air on a surface stays at rest
+    if (fast > 50 && flow.quality === 'High') { // air on a surface stays at rest
       const layer = wallLayer(fast, flow.omega, airViscosity); y = wallDistance(t.region, ...from, wallOut); const slow = y < 5 * layer.thickness ? (layer.turbulent ? Math.min(1, y / layer.thickness) ** (1 / 7) : 1 - Math.exp(-y / layer.thickness)) : 1; a *= slow; b *= slow; c *= slow;
     }
     const rough = eddiesAt(t.region, ...from, y); a += rough[0]; b += rough[1]; c += rough[2];
@@ -2153,9 +2233,10 @@
   /* Advances the view by one tick. A tick of 0 only fits the tracers to an edit made while paused. */
   function stepFlow(tick = flowTick) {
     const dt = tick / flow.slow, points = flowMesh.geometry.getAttribute('head').data, data = points.array;
-    flow.phase = (flow.phase + flow.omega * dt) % (2 * Math.PI); const swing = Math.sin(flow.phase);
-    flow.sources.forEach((sources, region) => { for (const q of sources) { q.speed = q.peak * swing / q.area; if (q.duct) stepRings(q, region, dt); } stepWalls(region, swing); stepClouds(region, dt); });
-    for (const d of flow.ducts) { const R = Math.sqrt(d.area / Math.PI); d.travel += d.peak * swing / d.area * dt; d.clock += Math.sqrt(2 * d.eddies / 3) / R * dt; d.eddies = decay(d.eddies, R, dt); }
+    stepDrive(dt); moveCones(); const { portFlow, coneFlow } = flow.drive, swing = portFlow / flow.share;
+    flow.sources.forEach((sources, region) => { for (const q of sources) { q.speed = q.full * (q.duct ? portFlow : coneFlow) / q.area; if (q.duct) stepRings(q, region, dt); } stepWalls(region); stepClouds(region, dt); });
+    for (const d of flow.ducts) { const R = Math.sqrt(d.area / Math.PI); d.travel += d.full * portFlow / d.area * dt; d.clock += Math.sqrt(2 * d.eddies / 3) / R * dt; d.eddies = decay(d.eddies, R, dt); }
+    if (flow.gpu) { stepOnGpu(tick, dt, swing); showThroat(); return; }
     data.copyWithin(4, 0, data.length - 4);
     flow.tracers.forEach((t, i) => {
       if (t.spent >= t.life) placeTracer(t);
@@ -2167,6 +2248,54 @@
       }
     });
     points.updateRange.count = flow.count * flowTrail * 4; points.needsUpdate = true; showThroat();
+  }
+  /* Hardware acceleration: the graphics card moves the tracers, see airflow-gpu.js. Their ages and starting places are still decided here. */
+  function setAcceleration() {
+    const wanted = flow.accelerate && SPM.airflowGpu.supported(renderer); if (wanted === !!flow.gpu) return;
+    if (!wanted) { flow.gpu.dispose(); flow.gpu = null; flowMesh.material = flowMaterials[0]; }
+    else {
+      const gpu = flow.gpu = SPM.airflowGpu.create(THREE, renderer, flowCount, flowTrail, SPM.airflow.modes), [plain] = flowMaterials, m = plain.clone(); m.defines = { ON_GPU: '' }; m.clippingPlanes = planes;
+      m.uniforms = { ...plain.uniforms, points: gpu.trails, newest: gpu.newest, rows: { value: gpu.rows }, longest: { value: flowTick / flowSlows[flowSlows.length - 1] } }; flowMesh.material = flowMaterials[1] = m;
+    }
+    for (const t of flow.tracers) { t.life = t.spent = 0; t.fresh = true; t.duct = null; } // the two keep separate places, so all start anew
+  }
+  /* Sends everything that only an edit changes. */
+  function sendShape() {
+    const { gpu } = flow, u = gpu.uniforms, list = [], texels = () => list.length / 4, set = values => { for (const [k, v] of Object.entries(values)) u[k].value = v; }, at = v => [v.x, v.y, v.z], b = state.box, r = state.room;
+    const sources = flow.sources.flat(); for (const q of sources) { const n = q.edge.length, edge = q.edge.flat(); while (edge.length < 24) edge.push(0); list.push(...at(q.center), +q.free, ...at(q.axis), q.duct ? flow.ducts.indexOf(q.duct) : -1, ...at(q.normal), q.half[0], ...at(q.side), q.half[1], q.radius, q.area, +q.rect, n, ...edge); }
+    set({ sourceCount: sources.length, ductStart: texels(), ductCount: flow.ducts.length });
+    for (const d of flow.ducts) {
+      list.push(d.L, d.start, d.area, Math.sqrt(d.area / Math.PI), +isRect(d.p), d.p.thick, d.slab, 0);
+      for (let i = 0, n = SPM.airflowGpu.samples; i <= n; i++) { const s = d.L * i / n, q = pathAt(s, d.p), { normal, side, half } = sectionFrame(q, s, d.p, false); list.push(...at(q.p), half[0], ...at(q.t), half[1], ...at(normal), radiusAt(s, d.p) / d.p.r, ...at(side), 0); }
+    }
+    const items = r.on ? state.furniture.map(itemBounds) : [];
+    u.recessStart.value = texels(); for (const s of flow.recesses) list.push(s.x, s.h, s.depth, s.outer, ...s.radii);
+    u.itemStart.value = texels(); for (const { lo, hi } of items) list.push(...lo, 0, ...hi, 0);
+    set({ modeStart: texels(), modeCount: gpu.modes.length / 12, lastSection: SPM.airflowGpu.samples, recessSides: 4 }); list.push(...gpu.modes); gpu.fill('fixedData', list);
+    set({ recessCount: flow.recesses.length, itemCount: items.length, insideMin: flow.inside.min, insideMax: flow.inside.max, box: new THREE.Vector3(b.w, b.h, b.d), roomOn: r.on, roomSize: new THREE.Vector3(r.w, r.h, r.l), roomAt: new THREE.Vector3(r.x, r.y, r.z), turned: new THREE.Vector2(Math.cos(r.turn * Math.PI / 180), Math.sin(r.turn * Math.PI / 180)),
+      detailed: flow.quality === 'High', gridOn: flow.walls.every(Boolean), viscosity: airViscosity, faint, wallReach, ringCore, integral: .3 });
+    if (!u.gridOn.value) { set({ gridMin: [0, 0].map(() => new THREE.Vector3()), gridStep: [0, 0].map(() => new THREE.Vector3(1, 1, 1)), gridCells: [0, 0].map(() => new THREE.Vector3(1, 1, 1)), gridStart: [0, 0] }); return; }
+    // The faces of both grids in one list, each texel holding the three faces at the low side of a cell and which of them border air.
+    let start = 0; const starts = flow.walls.map(({ grid }) => { const from = start; start += grid.cells.reduce((p, n) => p * (n + 1), 1); return from; });
+    flow.packed = new Float32Array(4 * start); flow.walls.forEach((w, k) => {
+      const [nx, ny] = w.grid.cells.map(n => n + 1); w.spots = w.now.map((values, a) => {
+        const [fx, fy] = w.grid.cells.map((n, i) => n + (i === a)); return Int32Array.from(values, (_, i) => { const x = i % fx, y = Math.floor(i / fx) % fy, z = Math.floor(i / fx / fy), to = 4 * (starts[k] + x + nx * (y + ny * z)); if (w.grid.valid[a][i]) flow.packed[to + 3] += 1 << a; return to + a; });
+      });
+    });
+    const vectors = pick => flow.walls.map(({ grid }) => new THREE.Vector3(...pick(grid))); set({ gridMin: vectors(g => g.min), gridStep: vectors(g => g.h), gridCells: vectors(g => g.cells), gridStart: starts });
+  }
+  function stepOnGpu(tick, dt, swing) {
+    const { gpu } = flow, u = gpu.uniforms, list = [], rings = [], clouds = [], sources = flow.sources.flat(); let n = 0;
+    flow.sources.forEach((all, region) => { for (const q of all) { list.push(q.speed, region, n, n + q.rings.length); n += q.rings.length; for (const ring of q.rings) rings.push(ring.u, ring.v, ring.w, ringScale(q, ring), ringStrength(q, ring), 0, 0, 0); } for (const c of flow.clouds[region]) if (c.speed > faint) clouds.push(c.x, c.y, c.z, c.size, c.speed, c.clock, c.seed, region); });
+    u.ductMoving.value = sources.length; for (const d of flow.ducts) list.push(d.eddies, d.travel, d.clock, d.peak);
+    u.ringStart.value = list.length / 4; list.push(...rings); u.cloudStart.value = list.length / 4; list.push(...clouds); gpu.fill('moving', list);
+    if (u.gridOn.value) { for (const w of flow.walls) w.now.forEach((values, a) => { const to = w.spots[a]; for (let i = 0; i < to.length; i++) flow.packed[to[i]] = values[i]; }); gpu.fill('grid', flow.packed); }
+    for (const [k, v] of Object.entries({ dt, omega: flow.omega, swing, layerSize: flow.drive.size, layerAngle: flow.drive.angle, count: flow.count, cloudCount: clouds.length / 8 })) u[k].value = v;
+    flow.tracers.forEach((t, i) => {
+      if (t.spent >= t.life) { placeTracer(t); if (t.duct) gpu.place(i, 2 + flow.ducts.indexOf(t.duct), t.s, t.u, t.v); else gpu.place(i, t.region, t.x, t.y, t.z); }
+      gpu.fade(i, clamp(Math.min(t.spent, t.life - t.spent) / .35, 0, 1)); t.spent += tick;
+    });
+    gpu.step();
   }
   /* Fixed steps keep the motion the same at any display rate; after a stall the flow resumes instead of catching up. */
   function advanceFlow(now) {
