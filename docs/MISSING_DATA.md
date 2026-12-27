@@ -11,8 +11,9 @@ What the program still needs from outside, what each item is for, and how to get
 | 2 | **Near-field level of cone and port** of the same speaker | Ported bass response, −3 dB point, share of the port | Never compared with a measurement |
 | 3 | **Level at 1 m of a box standing free**, outdoors or in an anechoic room, with outside dimensions and driver position | Baffle step | Compared with a published thin panel only, within 1.3 dB from 400 Hz to 1 kHz |
 | 4 | **Cone travel** against voltage at a few frequencies | Excursion chart, "reaches Xmax" voltage | Never compared with a measurement |
-| 5 | **Port air speed, or port level against voltage** (for example 1, 2, 5, 10 and 20 V at tuning) | Air speed chart, and later port compression | Air speed is unchecked. Compression is not calculated |
-| 6 | **Resonance of a cabinet panel** with known sheet, size and braces | Cabinet panel section | Checked against theory only |
+| 5 | **Port air speed, or port level against voltage** (for example 1, 2, 5, 10 and 20 V at tuning) | Air speed chart, airflow solution and the losses it adds to the graphs | Air speed is unchecked. Compression follows from the solution only and was never compared |
+| 6 | **Port noise** against voltage, see below | Port noise estimate | An estimate with ±12 dB, from pipes with steady flow. Nothing was compared with a port |
+| 7 | **Resonance of a cabinet panel** with known sheet, size and braces | Cabinet panel section | Checked against theory only |
 
 ## How to measure items 1 and 2
 
@@ -32,6 +33,16 @@ half of Mms. Note the mass in grams.
 **Written down with it:** inside width, height and depth; what is inside (braces, driver, crossover, filling); port shape, diameter or sides, length, flares, bends and where it
 ends; cone diameter from middle to middle of the surround; temperature. The exported build file can hold the geometry.
 
+## How to measure port noise (item 6)
+
+1. A box and port of known shape, with the build file exported. A straight port and a flared one of about the same tuning show most.
+2. A sine at the tuning, at five or more voltages from quiet to clearly audible noise. Note each voltage.
+3. Microphone 1 m from the port mouth, off the axis of the jet (45° or more), so that no air blows on it. Away from walls, or note the distances.
+4. The background level with the amplifier on and no signal, at the same gain.
+5. A calibrated level, or a calibrator tone recorded at the same gain.
+6. Record at 48 kHz and keep the files. Third octaves from 100 Hz up can be taken from them; the harmonics of the tone must be left out.
+7. If possible the port speed as well: a hot-wire or Pitot probe, or the near-field level of the port, from which it follows.
+
 ## Per driver
 
 An impedance curve does not contain cone area, moving mass, Vas, Xmax or power. These are what is missing for the drivers in the folders supplied:
@@ -48,8 +59,6 @@ An impedance curve does not contain cone area, moving mass, Vas, Xmax or power. 
 |---|---|
 | Power compression, coil temperature | Thermal resistances and time constants of coil and magnet, or impedance against time at a known power |
 | Large-signal behaviour | Bl(x), Cms(x) and Le(x) curves, for example a Klippel report. Not found in ordinary datasheets |
-| Port compression and entrance losses | Published loss data are at hand (Salvatti, Button and Devantier); item 5 is needed to test them on an ordinary port |
-| Port noise level | Noise measurements against air speed for ports of known shape. Without them no noise level will be shown |
 | Material presets for panels | An openable source for bending stiffness, density and damping of MDF, plywood and chipboard. The USDA handbook refused access |
 | Damping material | Flow resistivity and density of the wool or foam, or impedance of one box empty and filled |
 | Transmission line, bandpass, open baffle | One measured example of each with full dimensions |
@@ -58,4 +67,4 @@ An impedance curve does not contain cone area, moving mass, Vas, Xmax or power. 
 ## Texts cited but not read
 
 Standard equations were used from general knowledge and checked by calculation. Reading these would confirm the citations: Thiele (1971), Small (1972–73),
-Levine and Schwinger (1948), Warburton (1954), Hino et al. (1976), and for the airflow view Jensen, Sumer and Fredsøe (1989) and Fung et al. (1992). Hino et al. matters most: it supports the turbulence mark in the port results, which was only looked up.
+Levine and Schwinger (1948), Warburton (1954), Hino et al. (1976), and for the flow solver Nicoud and Ducros (1999) and Werner and Wengle (1991). Hino et al. matters most: it supports the turbulence mark in the port results, which was only looked up.

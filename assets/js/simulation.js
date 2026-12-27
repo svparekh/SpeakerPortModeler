@@ -6,7 +6,7 @@
     kind: 'Ported', space: 'In a large wall', count: 1, series: 1, voltage: 2.83, sourceResistance: 0, compliance: 1, ql: 7, qa: null, qp: null,
     radiator: { fs: null, qms: null, sd: null, mms: null, vas: null, added: 0, count: 1, xmax: null },
     panel: { modulus: null, density: null, poisson: null, bracesW: 0, bracesH: 0, bracesD: 0 },
-    air: { temperature: 20, pressure: 1013.25, humidity: 50 },
+    air: { temperature: 20, pressure: 1013.25, humidity: 50 }, tolerance: root.SPM.uncertainty.defaults(),
     driver: {
       maker: '', model: '', type: 'Woofer', source: 'Not stated', conditions: '',
       fs: null, re: null, qms: null, qes: null, sd: null, mms: null, vas: null, cms: null, qts: null, bl: null, rms: null, le: null, l2: null, r2: null, xmax: null, xmech: null, pe: null
@@ -14,7 +14,7 @@
   });
   const spaces = ['In a large wall', 'Free-standing'], kinds = ['Ported', 'Sealed', 'Passive radiator', 'Infinite baffle'], types = ['Woofer', 'Midwoofer', 'Subwoofer', 'Midrange', 'Full-range', 'Tweeter'];
   const sources = ['Not stated', 'Manufacturer datasheet', 'Independent measurement', 'Own measurement', 'Illustrative example'];
-  const limits = { count: [1, 64], series: [1, 64], voltage: [.001, 1000], sourceResistance: [0, 1000], compliance: [1, 1.4], ql: [.1], qa: [.1], qp: [.1], radiator: { added: [0], count: [1, 64] }, panel: { modulus: [.001, 1000], density: [1, 25000], poisson: [0, .499], bracesW: [0, 20], bracesH: [0, 20], bracesD: [0, 20] }, air: { temperature: [-40, 60], pressure: [500, 1100], humidity: [0, 100] } };
+  const limits = { count: [1, 64], series: [1, 64], voltage: [.001, 1000], sourceResistance: [0, 1000], compliance: [1, 1.4], ql: [.1], qa: [.1], qp: [.1], radiator: { added: [0], count: [1, 64] }, panel: { modulus: [.001, 1000], density: [1, 25000], poisson: [0, .499], bracesW: [0, 20], bracesH: [0, 20], bracesD: [0, 20] }, air: { temperature: [-40, 60], pressure: [500, 1100], humidity: [0, 100] }, tolerance: { dimension: [0, 10], volume: [0, 50], driver: [0, 50], vas: [0, 90], material: [0, 50] } };
   const options = { kind: kinds, space: spaces, driver: { type: types, source: sources } };
   /* A made-up driver for trying the program. Not a real product. */
   const example = { maker: '', model: 'Illustrative example', type: 'Woofer', source: 'Illustrative example', conditions: 'Made-up values, not a real product', fs: 45, re: 5.6, qms: 4, qes: .45, sd: 85, vas: 12, le: .5, xmax: 5, pe: 50 };
@@ -37,10 +37,11 @@
     return name === null || name === unit ? Number(m[1]) : root.SPM.units.convert(Number(m[1]), name, unit);
   }
   const highest = 1000; // Hz, end of the sweep
+  function airOf({ temperature, pressure, humidity }) { const { units, air } = root.SPM; return air({ temperature: units.toSI(temperature, '°C'), pressure: units.toSI(pressure, 'hPa'), humidity: units.toSI(humidity, '%') }); }
   /* How a free-standing box changes what each part of the speaker sounds like in front of it. Solving takes a while, so the last answer is kept. */
   let solved = null;
   function placing(geometry, sd, speed) {
-    const { outside, drivers, mouths } = geometry; if (!outside) throw RangeError('Free-standing works for the rectangular cabinet only, not for an imported mesh.'); if (!drivers.length) throw RangeError('Add a speaker in the Geometry workspace first. Its position on the front is needed.');
+    const { outside, drivers, mouths } = geometry; if (!outside) throw RangeError('Free-standing works for the rectangular cabinet only, not for an imported mesh.'); if (!drivers.length) throw RangeError('Add a speaker under Components first. Its position on the front is needed.');
     const key = JSON.stringify([outside, drivers, mouths, sd, speed]); if (solved?.key === key) return solved.space;
     const radius = Math.sqrt(sd / Math.PI); if (drivers.some(([x, y]) => Math.abs(x) + radius > outside.w / 2 || Math.abs(y) + radius > outside.h / 2)) throw RangeError('A cone of this area reaches past the edge of the front. Check the cone area and the driver position.');
     // The cone is a flat disc: its average over this ring and the middle is exact up to fifth order.
@@ -51,17 +52,17 @@
   /* The solver's input in SI from the entered values and the modelled geometry: { volume in m³, ducts, and for a free-standing box its outside size and
      the places of drivers on the front and port mouths on the back, from the middle of each }. */
   function buildSystem(s, geometry) {
-    const { units, air: airOf, driver } = root.SPM, air = airOf({ temperature: units.toSI(s.air.temperature, '°C'), pressure: units.toSI(s.air.pressure, 'hPa'), humidity: units.toSI(s.air.humidity, '%') });
+    const { units, driver } = root.SPM, air = airOf(s.air);
     const inSI = values => k => values[k] === null ? null : units.toSI(values[k], fields[k][1]), r = s.radiator;
     const data = {}; for (const [k, [, unit]] of Object.entries(fields)) data[k] = s.driver[k] === null ? null : units.toSI(s.driver[k], unit);
     const missing = driver.missing(data); if (missing.length) return { missing };
-    let radiator = null;
+    let radiator = null, radiatorData = null;
     if (s.kind === 'Passive radiator') {
       const absent = ['fs', 'qms', 'sd'].filter(k => r[k] === null); if (r.mms === null && r.vas === null) absent.push('mms'); if (absent.length) return { missing: absent, of: 'passive radiator' };
-      const [fs, qms, sd, mms, vas, xmax] = ['fs', 'qms', 'sd', 'mms', 'vas', 'xmax'].map(inSI(r)); radiator = driver.solveRadiator({ fs, qms, sd, mms, vas, xmax, added: units.toSI(r.added, 'g'), count: r.count }, air);
+      const [fs, qms, sd, mms, vas, xmax] = ['fs', 'qms', 'sd', 'mms', 'vas', 'xmax'].map(inSI(r)); radiatorData = { fs, qms, sd, mms, vas, xmax, added: units.toSI(r.added, 'g'), count: r.count }; radiator = driver.solveRadiator(radiatorData, air);
     }
     const solvedDriver = driver.solveDriver(data, air), ducts = s.kind === 'Ported' ? geometry.ducts : [], space = s.space === 'Free-standing' && s.kind !== 'Infinite baffle' ? placing({ ...geometry, mouths: s.kind === 'Ported' ? geometry.mouths : [] }, solvedDriver.sd, air.speed) : null;
-    return { air, radiator, space, driver: solvedDriver, count: s.count, series: s.series, kind: s.kind, volume: geometry.volume, compliance: s.compliance, ducts, ql: s.ql, qa: s.qa, qp: s.qp, sourceResistance: s.sourceResistance };
+    return { air, radiator, space, data, radiatorData, driver: solvedDriver, count: s.count, series: s.series, kind: s.kind, volume: geometry.volume, compliance: s.compliance, ducts, ql: s.ql, qa: s.qa, qp: s.qp, sourceResistance: s.sourceResistance };
   }
   /* What a reader needs from a sweep, still in SI. */
   function summarize(result) {
@@ -77,15 +78,71 @@
       radiator: system.radiator && (r => ({ f: r.f, peak: r.radiatorPeak }))(top(low, r => r.radiatorPeak)), excursionVoltage: reach.length ? Math.min(...reach) : null, powerVoltage: d.pe === null ? null : voltage * Math.sqrt(count * d.pe / hottest.coilPower), lowest: { f: rows.reduce((a, b) => size(b) < size(a) ? b : a).f, z: Math.min(...rows.map(size)) }, port
     };
   }
-  /* Rows for a spreadsheet: one header line, then one line per frequency. */
-  function toCSV(result, names) {
-    const head = ['Frequency (Hz)', result.system.space ? 'SPL 1 m free-standing (dB)' : 'SPL 1 m half space (dB)', 'Cone SPL (dB)', 'Port or passive radiator SPL (dB)', 'Acoustic phase (deg)', 'Group delay (ms)', 'Impedance (ohm)', 'Impedance phase (deg)', 'Excursion one way peak (mm)', ...(result.system.radiator ? ['Passive radiator excursion one way peak (mm)'] : []), ...(result.system.ducts.length ? names : []).map(n => n.replace(/[",\r\n]/g, ' ') + ' air speed peak (m/s)')];
-    const deg = 180 / Math.PI, row = r => [r.f, r.spl, r.splCone, r.splPort, r.phase * deg, r.delay * 1000, Math.hypot(...r.impedance), Math.atan2(r.impedance[1], r.impedance[0]) * deg, r.excursionPeak * 1000, ...(result.system.radiator ? [r.radiatorPeak * 1000] : []), ...r.flows.map(x => x.peak)];
-    return [head.join(','), ...result.rows.map(r => row(r).map(v => Number.isFinite(v) ? String(Number(v.toPrecision(6))) : '').join(','))].join('\r\n') + '\r\n';
+  const deg = 180 / Math.PI, turn = x => ((x + 180) % 360 + 360) % 360 - 180;
+  /* The curves of a sweep: [unit of its error, value from a row]. */
+  const curves = {
+    spl: ['dB', r => r.spl], splCone: ['dB', r => r.splCone], splPort: ['dB', r => r.splPort], phase: ['°', r => r.phase * deg], delay: ['ms', r => r.delay * 1000], impedance: ['%', r => Math.hypot(...r.impedance)], impedancePhase: ['°', r => Math.atan2(r.impedance[1], r.impedance[0]) * deg],
+    excursion: ['%', r => r.excursionPeak * 1000], radiator: ['%', r => r.radiatorPeak * 1000], step: ['dB', r => r.step]
+  };
+  const speedCurve = i => ['%', r => r.flows[i].peak];
+  /* How far the results may be off. Repeats the sweep with every input moved by its tolerance, independent driver values one at a time, and adds the figure of the model.
+     geometry adds { volumeError: percent, portMoves: [{ name, pair: [ducts, ducts] }], tuningLabel }. bands: per curve { low, high } as values for each row, and
+     its label; labels: for the single numbers. */
+  function findErrors(s, { result, sum }, geometry) {
+    const { uncertainty: un, box, driver } = root.SPM, { system, rows, voltage, fb } = result, { data, radiatorData } = system, t = un.tolerances(s.tolerance, s.driver.source), { models } = un;
+    const n = 120, quick = sys => { const r = box.sweep(sys, { voltage, points: n, quick: true }); return { result: r, sum: summarize(r) }; }, base = quick(system), moves = [];
+    const move = (name, percent, make) => { if (percent > 0) moves.push({ name, pair: [1 - percent / 100, 1 + percent / 100].map(k => quick(make(k))) }); };
+    const change = (name, keys, percent) => move(name, percent, k => ({ ...system, driver: driver.solveDriver({ ...data, ...Object.fromEntries(keys.map(x => [x, data[x] * k])) }, system.air) }));
+    const { basis } = system.driver; for (const k of ['fs', 're', 'qms', 'qes', 'sd', 'le', basis]) if (data[k]) change(fields[k][0], [k], k === 'vas' ? t.vas : t.driver); if (data.l2) change('Eddy losses L2, R2', ['l2', 'r2'], t.driver);
+    if (radiatorData) for (const k of ['fs', 'qms', 'sd', radiatorData.mms !== null ? 'mms' : 'vas']) move('Passive radiator', k === 'vas' ? t.vas : t.driver, x => ({ ...system, radiator: driver.solveRadiator({ ...radiatorData, [k]: radiatorData[k] * x }, system.air) }));
+    if (system.kind !== 'Infinite baffle') move('Net volume', geometry.volumeError ?? t.volume, k => ({ ...system, volume: system.volume * k }));
+    if (system.kind === 'Ported') for (const { name, pair } of geometry.portMoves ?? []) moves.push({ name, pair: pair.map(ducts => quick({ ...system, ducts })) });
+    const vented = ['Ported', 'Passive radiator'].includes(system.kind), free = !!system.space, level = f => un.level(f, { vented, free });
+    const single = (model, get, relative = true, more = []) => un.combine(model, [...un.inputs(get(base), moves.map(({ name, pair }) => ({ name, pair: pair.map(get) })), relative), ...more]);
+    // Curves: the effect of the inputs on the coarser rows of the repeats, then between them.
+    const place = i => { const x = i * (n - 1) / (rows.length - 1), a = Math.min(n - 2, Math.floor(x)); return [a, x - a]; }, all = { ...curves, ...Object.fromEntries(system.ducts.map((_, i) => ['speed' + i, speedCurve(i)])) }, bands = {};
+    const phases = { base: base.result.rows.map(curves.phase[1]), moved: moves.map(m => m.pair.map(q => q.result.rows.map(curves.phase[1]))) };
+    const late = (moved, i) => { const a = Math.max(0, i - 1), b = Math.min(n - 1, i + 1); return -turn(moved[b] - phases.base[b] - moved[a] + phases.base[a]) / 360 / (base.result.rows[b].f - base.result.rows[a].f) * 1000; }; // ms, from the slope of the change in phase
+    for (const [key, [unit, get]] of Object.entries(all)) {
+      const own = rows.map(get); if (!own.every(Number.isFinite)) continue;
+      const relative = unit === '%', from = base.result.rows.map(get), moved = moves.map(m => m.pair.map(q => q.result.rows.map(get))), side = [[], []];
+      for (let i = 0; i < n; i++) {
+        const differences = key === 'delay' ? phases.moved.map(pair => pair.map(q => late(q, i))) : moved.map(pair => pair.map(q => unit === '°' ? turn(q[i] - from[i]) : q[i] - from[i])), { low, high } = un.spread(0, differences, false); side[0].push(low); side[1].push(high);
+      }
+      const inputs = rows.map((_, i) => { const [a, w] = place(i); return side.map(x => x[a] + (x[a + 1] - x[a]) * w); });
+      const model = /^spl|^step/.test(key) ? rows.map((r, i) => key === 'step' ? un.models[r.f >= 400 ? 'freeStanding' : 'freeStandingLow'] : level(r.f)) : null, shifted = key === 'impedance' ? shiftedPeaks(result, vented ? fb ?? 0 : 0, models) : null;
+      const low = own.map((v, i) => v - un.rss([inputs[i][0], model ? model[i].low : shifted ? shifted[i][0] : 0])), high = own.map((v, i) => v + un.rss([inputs[i][1], model ? model[i].high : shifted ? shifted[i][1] : 0]));
+      const words = key === 'impedance' ? models.upperPeak : key === 'step' ? models.freeStanding : model ? level(vented ? 100 : 63) : key.startsWith('speed') ? models.airSpeed : key === 'phase' || key === 'impedancePhase' ? models.phase : key === 'delay' ? models.delay : models.motion;
+      bands[key] = { low: relative ? low.map(v => Math.max(0, v)) : low, high, label: { ...un.combine(words), parts: [], from: key === 'spl' || key === 'splCone' || key === 'splPort' ? level(100).from + ' Below 63 Hz the levels read high.' : words.from } };
+    }
+    // The −3 and −10 dB points move as far as the level around them allows.
+    const cut = (drop, f) => { if (f === null) return null; const raised = k => rows.map(r => { const e = level(r.f); return { f: r.f, splWall: r.splWall + (k > 0 ? e.high : -e.low) }; }), up = box.cutoff(raised(1), sum.passband - drop, Infinity) ?? rows[0].f, down = box.cutoff(raised(-1), sum.passband - drop, Infinity) ?? Infinity; const e = level(f); return { ...models.motion, unit: '%', low: Math.max(0, 1 - up / f) * 100, high: Math.max(0, down / f - 1) * 100, word: e.word, count: e.count, from: 'Follows from the error of the level around this point. ' + e.from }; };
+    const cutLabel = (key, drop) => sum[key] === null ? null : single(cut(drop, sum[key]), x => x.sum[key] ?? NaN), own = percent => percent > 0 ? [{ name: 'Rated limit', low: percent, high: percent }] : [];
+    const labels = {
+      fb: geometry.tuningLabel ?? null, radiatorFs: system.radiator && single(models.driver, x => x.result.system.radiator.fs), fc: result.closed && single(models.upperPeak, x => x.result.closed.fc), qtc: result.closed && single(models.driver, x => x.result.closed.qtc),
+      passband: single(un.level(100, { vented }), x => x.sum.passband, false), passbandFree: single(un.level(100, { vented, free: true }), x => x.sum.passband, false), step: sum.step && single(models.step, x => x.sum.step ?? NaN), f3: cutLabel('f3', 3), f10: cutLabel('f10', 10), lowest: single(models.impedance, x => x.sum.lowest.z),
+      excursion: single(models.motion, x => x.sum.excursion.peak), radiator: sum.radiator && single(models.motion, x => x.sum.radiator.peak), excursionVoltage: sum.excursionVoltage && single(models.motion, x => x.sum.excursionVoltage, true, own(t.driver)), powerVoltage: sum.powerVoltage && single(models.motion, x => x.sum.powerVoltage, true, own(t.driver / 2)),
+      port: sum.port.map((_, i) => Object.fromEntries(['peak', 'mach', 'reynolds', 'layerReynolds', 'stroke'].map(k => [k, single(models.airSpeed, x => x.sum.port[i][k])]))), driver: Object.fromEntries(['mms', 'cms', 'vas', 'bl', 'rms', 'qts'].map(k => [k, single(models.driver, x => x.result.system.driver[k])]))
+    };
+    return { bands, labels };
   }
-  /* tools: the page helpers of app.js. get: { simulation, geometry } of the current build. change: called after an edit. */
-  function createView(tools, get, change) {
-    const { $, node, note, notes, table, pill, button, clear, fmt, download, message, conform, math } = tools; let all = false, charts = [], last = null, needs = [], measured = null, drawn = 0;
+  /* What moving the impedance peaks by their error does to the curve: the part of the impedance that comes from the moving cone is slid along the frequency axis. */
+  function shiftedPeaks({ rows, system }, fb, models) {
+    const { electrical } = root.SPM.driver, k = system.series ** 2 / system.count, still = rows.map(r => { const [a, b] = electrical(system.driver, r.w); return [a * k + system.sourceResistance, b * k]; }), moving = rows.map((r, i) => r.impedance.map((x, j) => x - still[i][j]));
+    const last = rows.length - 1, span = Math.log(rows[last].f / rows[0].f), at = f => { const x = Math.max(0, Math.min(last, Math.log(f / rows[0].f) / span * last)), a = Math.min(last - 1, Math.floor(x)), w = x - a; return [0, 1].map(j => moving[a][j] + (moving[a + 1][j] - moving[a][j]) * w); };
+    return rows.map((r, i) => { const { low, high } = r.f < fb ? models.lowerPeak : models.upperPeak, own = Math.hypot(...r.impedance), seen = Array.from({ length: 9 }, (_, j) => { const place = 1 - low / 100 + (low + high) / 100 * j / 8, m = at(r.f / place); return Math.hypot(still[i][0] + m[0], still[i][1] + m[1]); }); return [Math.max(0, own - Math.min(...seen)), Math.max(0, Math.max(...seen) - own)]; });
+  }
+  /* Rows for a spreadsheet: one header line, then one line per frequency. The limits of the error follow after all values. */
+  function toCSV(result, names, errors) {
+    const { system } = result, columns = [['Frequency (Hz)', r => r.f], [system.space ? 'SPL 1 m free-standing (dB)' : 'SPL 1 m half space (dB)', curves.spl[1], 'spl'], ['Cone SPL (dB)', curves.splCone[1], 'splCone'], ['Port or passive radiator SPL (dB)', curves.splPort[1], 'splPort'], ['Acoustic phase (deg)', curves.phase[1], 'phase'], ['Group delay (ms)', curves.delay[1], 'delay'],
+    ['Impedance (ohm)', curves.impedance[1], 'impedance'], ['Impedance phase (deg)', curves.impedancePhase[1], 'impedancePhase'], ['Excursion one way peak (mm)', curves.excursion[1], 'excursion'], ...(system.radiator ? [['Passive radiator excursion one way peak (mm)', curves.radiator[1], 'radiator']] : []), ...(system.ducts.length ? names : []).map((n, i) => [n.replace(/[",\r\n]/g, ' ') + ' air speed peak (m/s)', speedCurve(i)[1], 'speed' + i])];
+    const text = v => Number.isFinite(v) ? String(Number(v.toPrecision(6))) : '', limits = errors ? columns.filter(c => c[2]) : [];
+    return [[...columns.map(c => c[0]), ...limits.flatMap(c => [c[0] + ' lower', c[0] + ' upper'])].join(','), ...result.rows.map((r, i) => [...columns.map(c => text(c[1](r))), ...limits.flatMap(c => ['low', 'high'].map(k => text(errors.bands[c[2]]?.[k][i])))].join(','))].join('\r\n') + '\r\n';
+  }
+  /* tools: the page helpers of app.js. get: { simulation, geometry } of the current build. change: called after an edit. layout: says whether the graphs are
+     open and which of them are left out; keep stores it. */
+  function createView(tools, get, change, { layout, keep } = { layout: { graphsOpen: true, charts: [] }, keep() { } }) {
+    const { $, node, note, notes, table, pill, button, clear, fmt, download, message, conform, math, errorLabel } = tools, un = root.SPM.uncertainty, { value: labelled, element: errorOf } = errorLabel; let all = false, charts = [], last = null; const chosenLine = new Map(); let needs = [], measured = null, drawn = 0;
     const entry = (parent, object, key, label, unit, { required = false, optional = true, integer = false } = {}) => {
       const row = node('label', 'field'), name = node('span', '', label + (unit === '1' ? '' : ' (' + unit + ')')), input = node('input'), warning = node('p', 'error');
       // required: true, or a function when another value can take this one's place.
@@ -94,7 +151,7 @@
       input.type = 'text'; input.inputMode = 'decimal'; input.autocomplete = 'off'; if (!required && optional) input.placeholder = 'optional'; warning.hidden = true; warning.setAttribute('role', 'alert');
       input.addEventListener('change', () => {
         try {
-          let value = parseEntry(input.value, unit); const range = limits[key] || limits.air[key] || limits.radiator[key] || limits.panel[key];
+          let value = parseEntry(input.value, unit); const range = limits[key] || limits.air[key] || limits.radiator[key] || limits.panel[key] || limits.tolerance[key];
           if (value === null && !optional) throw Error('A value is needed here.');
           if (value !== null) { value = Number(value.toPrecision(12)); if (integer && !Number.isInteger(value)) throw Error('Enter a whole number.'); if (range ? value < range[0] || value > (range[1] ?? Infinity) : !(value > 0 || (value === 0 && ['le', 'l2', 'r2'].includes(key)))) throw Error(range ? 'Enter ' + range[0] + (range[1] ? ' to ' + range[1] : ' or more') + '.' : 'Enter a value above zero.'); }
           object[key] = value; warning.hidden = true; show(); needs.forEach(f => f()); change();
@@ -133,7 +190,7 @@
       c.hidden = !measured; if (!measured) return;
       const { name, curve, fit } = measured, rows = curve.filter(r => r.f >= fit.from && r.f <= fit.to), poor = fit.error > .06;
       c.append(node('h3', '', 'Fit to ' + name)); chart(c, 'Free-air impedance', 'Ω, magnitude', [{ name: 'Measured', slot: 1, values: rows.map(r => r.value) }, { name: 'Fitted', slot: 2, values: rows.map(r => Math.hypot(...root.SPM.impedance.freeAir(fit, r.f))) }], { zero: true, rows });
-      table(c, [['Difference, RMS', status(fmt(fit.error * 100) + '%', poor ? 'bad' : 'ok', poor ? 'loose fit' : 'close fit')], ['Range used', fmt(fit.from, 0) + '–' + fmt(fit.to, 0) + ' Hz']]);
+      table(c, [['Difference, RMS', status(fmt(fit.error * 100) + '%', poor ? 'bad' : 'ok', poor ? 'loose fit' : 'close fit')], ['Range used', fmt(fit.from, 0) + '–' + fmt(fit.to, 0) + ' Hz'], ['Fs, fitted', labelled(fit.fs, 1, ' Hz', un.combine(un.models.fitFs))], ['Qms, fitted', labelled(fit.qms, 2, '', un.combine(un.models.fitQms))], ['Qes, fitted', labelled(fit.qes, 3, '', un.combine(un.models.fitQes))]]);
       if (poor) note(c, 'The model does not follow this curve closely. The coil may behave differently from the model, the phase may be wrong, or the driver was in a vented box. Compare the curves above before using the values.', 'error');
       if (fit.re > 40) note(c, 'Re is far above that of a normal driver. Is this a response file, with levels in dB?', 'error');
       if (fit.qes > 2.5 * fit.qms) note(c, 'The resonance peak is low, so Qms and Qes are uncertain. Prefer the maker\'s values.', 'error');
@@ -152,7 +209,7 @@
       const use = data => { measured = null; Object.assign(d, defaults().driver, data); rebuild(); }, name = x => (x.maker + ' ' + x.model).trim(), saved = readLibrary(), known = [example, rs100, ...saved];
       const load = node('label', 'field'), list = node('select'); for (const [i, text] of [['', 'Choose…'], ...known.map((x, i) => [String(i), name(x)])]) { const o = node('option', '', text); o.value = i; list.append(o); }
       list.addEventListener('change', () => { if (list.value !== '') use(known[+list.value]); }); load.append(node('span', '', 'Driver library'), list); p.append(load);
-      words(p, d, 'maker', 'Manufacturer'); words(p, d, 'model', 'Model'); pick(p, d, 'type', 'Type', types); pick(p, d, 'source', 'Where the values come from', sources); if (all) words(p, d, 'conditions', 'Measurement conditions');
+      words(p, d, 'maker', 'Manufacturer'); words(p, d, 'model', 'Model'); pick(p, d, 'type', 'Type', types); pick(p, d, 'source', 'Where the values come from', sources, rebuild); if (all) words(p, d, 'conditions', 'Measurement conditions');
       for (const k of needed) entry(p, d, k, ...fields[k], { required: true });
       note(p, 'Enter the moving mass or the equivalent volume. With both, the mass is used and the volume is checked against it.');
       for (const k of either) entry(p, d, k, ...fields[k], { required: () => d.mms === null && d.vas === null && d.cms === null });
@@ -166,8 +223,8 @@
       if (saved.some(x => name(x) === name(d))) button(row, 'Remove from library', () => write(saved.filter(x => name(x) !== name(d))));
       button(row, 'Clear driver', () => use({})); drawFit();
       const b = clear('simBox'); pick(b, s, 'kind', 'Enclosure', kinds, rebuild);
-      note(b, { Ported: 'Box volume and ports come from the Geometry workspace.', Sealed: 'Uses the net volume from the Geometry workspace, with the modelled ports plugged. They still take up their volume.', 'Passive radiator': 'Uses the net volume from the Geometry workspace, with the modelled ports plugged. They still take up their volume.', 'Infinite baffle': 'The back of the cone radiates into a separate, unlimited space. The box is ignored.' }[s.kind]);
-      if (s.kind !== 'Infinite baffle') { pick(b, s, 'space', 'Speaker placement', spaces, rebuild); note(b, s.space === 'Free-standing' ? 'Away from walls and floor, heard far away straight in front. Uses the outside size, the speakers selected under Air velocity and the port mouths of the Geometry workspace.' : 'Flush in a large flat wall, the usual reference for bass. A box standing free is up to 6 dB lower there.'); }
+      note(b, { Ported: 'Box volume and ports come from the model.', Sealed: 'Uses the net volume of the model, with the modelled ports plugged. They still take up their volume.', 'Passive radiator': 'Uses the net volume of the model, with the modelled ports plugged. They still take up their volume.', 'Infinite baffle': 'The back of the cone radiates into a separate, unlimited space. The box is ignored.' }[s.kind]);
+      if (s.kind !== 'Infinite baffle') { pick(b, s, 'space', 'Speaker placement', spaces, rebuild); note(b, s.space === 'Free-standing' ? 'Away from walls and floor, heard far away straight in front. Uses the outside size, the speakers selected under Air velocity and the port mouths of the model.' : 'Flush in a large flat wall, the usual reference for bass. A box standing free is up to 6 dB lower there.'); }
       entry(b, s, 'count', 'Number of identical drivers', '1', { optional: false, integer: true }); if (all || s.count > 1) entry(b, s, 'series', 'Drivers in series per string', '1', { optional: false, integer: true });
       if (s.kind === 'Passive radiator') {
         const r = s.radiator; b.append(node('h3', '', 'Passive radiator')); entry(b, r, 'count', 'Number of passive radiators', '1', { optional: false, integer: true });
@@ -181,13 +238,17 @@
       const v = clear('simDrive'); entry(v, s, 'voltage', 'Input voltage, RMS', 'V', { optional: false }); if (all) entry(v, s, 'sourceResistance', 'Cable and crossover resistance', 'Ω', { optional: false });
       note(v, '2.83 V is 1 W into 8 Ω. The model is linear: 20 dB more input means 20 dB more output, excursion and air speed, which a real driver does not follow near its limits.');
       const a = clear('simAir'); entry(a, s.air, 'temperature', 'Temperature', '°C', { optional: false }); entry(a, s.air, 'pressure', 'Pressure', 'hPa', { optional: false }); entry(a, s.air, 'humidity', 'Relative humidity', '%', { optional: false });
-      note(a, 'Used in this workspace. The Geometry workspace uses 343 m/s, so its tuning can differ slightly.');
-      const w = clear('simPanel'), t = s.panel; note(w, 'Finds the lowest bending resonance of each panel. Take the values from the sheet\'s datasheet; wall thickness and size come from the Geometry workspace.');
+      note(a, 'Used by every calculation: tuning, port length, room and driver simulation.');
+      const e = clear('simTolerance'), tol = s.tolerance; note(e, 'How far your entries may be off. They widen the error labels beside the results.');
+      entry(e, tol, 'dimension', 'Dimensions', 'mm', { optional: false }); entry(e, tol, 'volume', 'Net volume, for what is not modelled', '%', { optional: false }); entry(e, tol, 'material', 'Panel stiffness and density', '%', { optional: false });
+      const automatic = (key, normal, own) => { const input = entry(e, tol, key, key === 'vas' ? 'Equivalent volume Vas' : 'Other driver values', '%'); input.placeholder = String(d.source === 'Own measurement' ? own : normal); }; automatic('driver', 10, 5); automatic('vas', 20, 5);
+      note(e, 'Starting values are our assumptions. Left empty, driver values count as ±10% and Vas as ±20%, or ±5% for your own measurements.');
+      const w = clear('simPanel'), t = s.panel; note(w, 'Finds the lowest bending resonance of each panel. Take the values from the sheet\'s datasheet; wall thickness and size come from the cabinet.');
       entry(w, t, 'modulus', 'Elastic modulus E, in bending', 'GPa', { required: true }); entry(w, t, 'density', 'Density', 'kg/m³', { required: true }); entry(w, t, 'poisson', 'Poisson\'s ratio', '1', { required: true });
       for (const [k, side] of [['bracesW', 'width'], ['bracesH', 'height'], ['bracesD', 'depth']]) entry(w, t, k, 'Braces dividing the ' + side, '1', { optional: false, integer: true });
     }
 
-    /* A line chart over frequency. The charts of a sweep share the pointer position; a chart with its own rows (each with f) does not. lines: series of { name, slot, values }; marks: horizontal limits. */
+    /* A line chart over frequency. The charts of a sweep share the pointer position; a chart with its own rows (each with f) does not. lines: series of { name, slot, values, band: { low, high, label } }; the band of the chosen line is shaded; marks: horizontal limits. sure: rows [first, last] where a line rests on a calculation; it is dashed elsewhere. */
     function chart(parent, title, unit, lines, { marks = [], span = null, floor = -Infinity, digits = 1, zero = false, rows: own = null } = {}) {
       const rows = own || last.result.rows, from = rows[0].f, to = rows[rows.length - 1].f, W = 340, H = 168, left = 32, right = 8, topPad = 8, bottom = 20;
       const values = lines.flatMap(l => l.values).filter(Number.isFinite), most = Math.max(...values);
@@ -198,55 +259,70 @@
       const places = Math.max(0, -Math.floor(Math.log10(step) + 1e-9)); for (let k = 0; k <= Math.round((hi - lo) / step); k++) { const v = lo + k * step; svg += '<path class="rule" d="M' + left + ' ' + y(v) + 'H' + (W - right) + '"/><text x="' + (left - 6) + '" y="' + (y(v) + 3) + '" text-anchor="end">' + v.toFixed(places).replace('-', '−') + '</text>'; }
       for (const f of [10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000]) if (f >= from * .999 && f <= to * 1.001) svg += '<path class="rule" d="M' + x(f) + ' ' + topPad + 'V' + (H - bottom) + '"/><text x="' + x(f) + '" y="' + (H - 6) + '" text-anchor="' + (f > to * .93 ? 'end' : 'middle') + '">' + (f < 1000 ? f : f / 1000 + (f === 1000 ? ' kHz' : 'k')) + '</text>';
       for (const m of marks) if (m.value <= hi && m.value >= lo) svg += '<path class="limit" d="M' + left + ' ' + y(m.value) + 'H' + (W - right) + '"/><text x="' + (W - right - 4) + '" y="' + (y(m.value) + (y(m.value) < topPad + 10 ? 11 : -4)) + '" text-anchor="end">' + m.label + '</text>';
-      for (const l of [...lines].reverse()) { let d = '', pen = false; l.values.forEach((v, i) => { if (!Number.isFinite(v) || (l.wrap && i && Math.abs(v - l.values[i - 1]) > 180)) pen = false; if (Number.isFinite(v)) { d += (pen ? 'L' : 'M') + x(rows[i].f).toFixed(1) + ' ' + y(v).toFixed(1); pen = true; } }); svg += '<path class="series s' + l.slot + '" d="' + d + '"/>'; }
-      const clip = 'clip' + drawn++; plot.innerHTML = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="' + title + ' in ' + unit + ' against frequency"><clipPath id="' + clip + '"><rect x="' + left + '" y="' + topPad + '" width="' + (W - left - right) + '" height="' + (H - topPad - bottom) + '"/></clipPath>' + svg.replaceAll('class="series', 'clip-path="url(#' + clip + ')" class="series') + '</svg>';
-      const readouts = lines.map(l => { const item = node('span'), value = node('b'); if (lines.length > 1) item.append(node('i', 's' + l.slot), node('span', '', l.name + ' ')); item.append(value); legend.append(item); return value; }), where = node('span', 'note');
-      head.append(node('strong', '', title), node('span', 'note', unit), where); plot.append(cross); card.append(head, legend, plot); parent.append(card);
+      for (const l of [...lines].reverse()) { let d = '', pen = false; l.values.forEach((v, i) => { if (!Number.isFinite(v) || (l.wrap && i && Math.abs(v - l.values[i - 1]) > 180)) pen = false; if (Number.isFinite(v)) { d += (pen ? 'L' : 'M') + x(rows[i].f).toFixed(1) + ' ' + y(v).toFixed(1); pen = true; } }); if (!l.sure) { svg += '<path class="series s' + l.slot + '" d="' + d + '"/>'; continue; } const piece = (a, b, more) => { const list = l.values.map((v, i) => [v, i]).slice(a, b + 1).filter(p => Number.isFinite(p[0])); if (list.length > 1) svg += '<path class="series s' + l.slot + '"' + more + ' d="M' + list.map(([v, i]) => x(rows[i].f).toFixed(1) + ' ' + y(v).toFixed(1)).join('L') + '"/>'; }, dash = ' stroke-dasharray="4 4"'; piece(0, l.sure[0], dash); piece(...l.sure, ''); piece(l.sure[1], rows.length - 1, dash); }
+      const bands = lines.map(l => { if (!l.band) return ''; const point = (v, i) => Number.isFinite(v) ? x(rows[i].f).toFixed(1) + ' ' + Math.max(-H, Math.min(2 * H, y(v))).toFixed(1) : null, there = l.band.high.map(point), back = l.band.low.map(point).reverse(); return there.includes(null) || back.includes(null) ? '' : '<path class="series band b' + l.slot + '" d="M' + there.join('L') + 'L' + back.join('L') + 'Z"/>'; });
+      svg = bands.join('') + svg; const clip = 'clip' + drawn++; plot.innerHTML = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="' + title + ' in ' + unit + ' against frequency"><clipPath id="' + clip + '"><rect x="' + left + '" y="' + topPad + '" width="' + (W - left - right) + '" height="' + (H - topPad - bottom) + '"/></clipPath>' + svg.replaceAll('class="series', 'clip-path="url(#' + clip + ')" class="series') + '</svg>';
+      const choose = k => { chosenLine.set(title, k); [...plot.querySelectorAll?.('.band') ?? []].forEach(b => b.style.display = b.classList.contains('b' + lines[k].slot) ? '' : 'none'); picks.forEach((b, i) => { b.className = i === k ? 'on' : ''; b.setAttribute('aria-pressed', String(i === k)); }); shownLine = k; }, picks = []; let shownLine = 0;
+      const readouts = lines.map((l, k) => { const choosable = lines.length > 1 && l.band, item = node(choosable ? 'button' : 'span'), value = node('b'); if (choosable) { item.type = 'button'; item.title = 'Show the error of this curve'; item.onclick = () => choose(k); picks.push(item); } if (lines.length > 1) item.append(node('i', 's' + l.slot), node('span', '', l.name + ' ')); item.append(value); legend.append(item); return value; }), where = node('span', 'note');
+      head.append(node('strong', '', title), node('span', 'note', unit)); const labelled = lines.find(l => l.band); if (labelled) head.append(errorOf(labelled.band.label, '± ' + labelled.band.label.word.toLowerCase())); plot.append(where); where.className = 'note where'; plot.append(cross); card.title = title; card.append(head, legend, plot); parent.append(card); if (picks.length) choose(Math.min(chosenLine.get(title) ?? 0, lines.length - 1));
       const rest = () => { cross.style.opacity = 0; where.textContent = ''; readouts.forEach(r => r.textContent = ''); }; rest();
-      const group = own ? [] : charts; group.push({ rest, at: i => { cross.style.opacity = 1; cross.style.left = x(rows[i].f) / W * 100 + '%'; where.textContent = fmt(rows[i].f, rows[i].f < 100 ? 1 : 0) + ' Hz'; readouts.forEach((r, k) => r.textContent = show(lines[k].values[i])); } });
+      const group = own ? [] : charts; group.push({ rest, at: i => { cross.style.opacity = 1; cross.style.left = x(rows[i].f) / W * 100 + '%'; where.textContent = fmt(rows[i].f, rows[i].f < 100 ? 1 : 0) + ' Hz'; readouts.forEach((r, k) => { const { values, band } = lines[k]; r.textContent = show(values[i]); if (band && k === shownLine) where.textContent += ': ' + show(band.low[i]) + ' to ' + show(band.high[i]); }); } });
       plot.onpointermove = e => { const r = plot.getBoundingClientRect(), t = ((e.clientX - r.left) / r.width * W - left) / (W - left - right), i = Math.round(Math.max(0, Math.min(1, t)) * (rows.length - 1)); group.forEach(c => c.at(i)); };
       plot.onpointerleave = () => group.forEach(c => c.rest());
     }
 
+    /* Draws the charts once they can be seen. */
+    let waiting = false;
+    function showCharts() { if (waiting && layout.graphsOpen && last) { waiting = false; const { simulation: s, geometry } = get(); drawCharts(s, geometry.names); } }
+    function pickCharts(host) {
+      const bar = clear('chartPicks');
+      for (const card of [...host.children]) {
+        const title = card.title, b = button(bar, title, () => { const i = layout.charts.indexOf(title); if (i < 0) layout.charts.push(title); else layout.charts.splice(i, 1); keep(); show(); }), show = () => { const on = !layout.charts.includes(title); card.hidden = !on; b.className = on ? 'active' : ''; b.setAttribute('aria-pressed', String(on)); }; show();
+      }
+    }
     function drawCharts(s, names) {
-      const host = clear('simCharts'), { rows, system } = last.result, d = system.driver, deg = 180 / Math.PI, take = get => rows.map(get); charts = [];
-      const ported = s.kind === 'Ported', radiator = system.radiator, free = system.space;
-      chart(host, 'Sound pressure level', free ? 'dB, 1 m, free-standing' : 'dB, 1 m, in a large wall', [{ name: 'Total', slot: 1, values: take(r => r.spl) }, ...(ported || radiator ? [{ name: 'Cone', slot: 2, values: take(r => r.splCone) }, { name: ported ? 'Ports' : 'Passive radiators', slot: 3, values: take(r => r.splPort) }] : [])], { span: 50 });
-      if (free) chart(host, 'Baffle step', 'dB, cone, against a large wall', [{ name: 'Cone', slot: 1, values: take(r => r.step) }]);
-      chart(host, 'Cone excursion', 'mm, one way, peak', [{ name: 'Cone', slot: 1, values: take(r => r.excursionPeak * 1000) }], { zero: true, digits: 2, marks: d.xmax === null ? [] : [{ value: d.xmax * 1000, label: 'Xmax' }] });
-      if (radiator) chart(host, 'Passive radiator excursion', 'mm, one way, peak', [{ name: 'Passive radiator', slot: 1, values: take(r => r.radiatorPeak * 1000) }], { zero: true, digits: 2, marks: radiator.xmax === null ? [] : [{ value: radiator.xmax * 1000, label: 'Xmax' }] });
+      if (!layout.graphsOpen) { waiting = true; return; }
+      const host = clear('simCharts'), { rows, system } = last.result, d = system.driver, { bands } = last.errors, line = (name, slot, key, more) => ({ name, slot, values: rows.map((/^speed/.test(key) ? speedCurve(+key.slice(5)) : curves[key])[1]), band: bands[key], ...more }); charts = [];
+      const ported = s.kind === 'Ported', radiator = system.radiator, free = system.space, { solved } = last, near = solved && rows.map((r, i) => i).filter(i => Math.abs(Math.log2(rows[i].f / solved.frequency)) <= .5);
+      // Beside the first curve of a chart, from the losses of the airflow solution. Exact only at its frequency and drive.
+      const beside = key => solved && ported ? [{ name: 'With solved losses', slot: 4, values: solved.rows.map(key === 'speed' ? r => Math.max(...r.flows.map(x => x.peak)) : curves[key][1]), sure: near.length ? [near[0], near[near.length - 1]] : [0, 0] }] : [];
+      chart(host, 'Sound pressure level', free ? 'dB, 1 m, free-standing' : 'dB, 1 m, in a large wall', [line('Total', 1, 'spl'), ...(ported || radiator ? [line('Cone', 2, 'splCone'), line(ported ? 'Ports' : 'Passive radiators', 3, 'splPort')] : []), ...beside('spl')], { span: 50 });
+      if (free) chart(host, 'Baffle step', 'dB, cone, against a large wall', [line('Cone', 1, 'step')]);
+      chart(host, 'Cone excursion', 'mm, one way, peak', [line('Cone', 1, 'excursion'), ...beside('excursion')], { zero: true, digits: 2, marks: d.xmax === null ? [] : [{ value: d.xmax * 1000, label: 'Xmax' }] });
+      if (radiator) chart(host, 'Passive radiator excursion', 'mm, one way, peak', [line('Passive radiator', 1, 'radiator')], { zero: true, digits: 2, marks: radiator.xmax === null ? [] : [{ value: radiator.xmax * 1000, label: 'Xmax' }] });
       if (ported) {
         // Three hues stay apart for every reader; more ports show the fastest one only.
-        const many = names.length > 3, lines = many ? [{ name: 'Fastest port', slot: 1, values: take(r => Math.max(...r.flows.map(x => x.peak))) }] : names.map((name, i) => ({ name, slot: i + 1, values: take(r => r.flows[i].peak) }));
-        chart(host, 'Port air speed', 'm/s, peak, fastest point', lines, { zero: true, digits: 2, marks: [{ value: 17, label: '17 m/s' }] });
+        const many = names.length > 3, highest = get => rows.map((_, i) => Math.max(...names.map((_, k) => get(bands['speed' + k])[i]))), lines = many ? [{ name: 'Fastest port', slot: 1, values: rows.map(r => Math.max(...r.flows.map(x => x.peak))), band: { low: highest(b => b.low), high: highest(b => b.high), label: bands.speed0.label } }] : names.map((name, i) => line(name, i + 1, 'speed' + i));
+        chart(host, 'Port air speed', 'm/s, peak, fastest point', [...lines, ...beside('speed')], { zero: true, digits: 2, marks: [{ value: 17, label: '17 m/s' }] });
       }
-      chart(host, 'Impedance', 'Ω, magnitude', [{ name: 'Impedance', slot: 1, values: take(r => Math.hypot(...r.impedance)) }], { zero: true });
-      chart(host, 'Impedance phase', 'degrees', [{ name: 'Phase', slot: 1, values: take(r => Math.atan2(r.impedance[1], r.impedance[0]) * deg) }], { digits: 0 });
-      chart(host, 'Group delay', 'ms', [{ name: 'Delay', slot: 1, values: take(r => r.delay * 1000) }], { floor: -20 }); // a cancellation notch gives a deep, meaningless dip
-      chart(host, 'Acoustic phase', 'degrees, travel time removed', [{ name: 'Phase', slot: 1, values: take(r => r.phase * deg), wrap: true }], { digits: 0 });
+      chart(host, 'Impedance', 'Ω, magnitude', [line('Impedance', 1, 'impedance'), ...beside('impedance')], { zero: true });
+      chart(host, 'Impedance phase', 'degrees', [line('Phase', 1, 'impedancePhase')], { digits: 0 });
+      chart(host, 'Group delay', 'ms', [line('Delay', 1, 'delay')], { floor: -20 }); // a cancellation notch gives a deep, meaningless dip
+      chart(host, 'Acoustic phase', 'degrees, travel time removed', [line('Phase', 1, 'phase', { wrap: true })], { digits: 0 });
+      pickCharts(host);
     }
 
     const shown = (key, value) => { const [, unit] = fields[key], v = root.SPM.units.fromSI(value, unit); return Number(v.toPrecision(3)) + (unit === '1' ? '' : ' ' + unit); };
-    const status = (text, kind, label) => { const e = node('span', '', text); e.append(pill(label, kind)); return e; };
+    const status = (text, kind, label) => { const e = typeof text === 'string' ? node('span', '', text) : text; e.append(pill(label, kind)); return e; };
     function drawResults(s, names) {
-      const c = clear('simResults'), { result, sum } = last, { system } = result, d = system.driver, near = (text, f) => text + ' at ' + fmt(f, 0) + ' Hz';
+      const c = clear('simResults'), { result, sum, errors: { labels: L } } = last, { system } = result, d = system.driver, at = f => ' at ' + fmt(f, 0) + ' Hz', outside = 'Outside 10 Hz–1 kHz';
       if (d.checks.some(k => k.level === 'bad')) note(c, 'The driver values contradict each other. Results use the set named under Driver values, so check the entries before relying on them.', 'error');
       if (s.driver.source === 'Illustrative example') note(c, 'Example driver: made-up values, not a real product.', 'error');
       if (system.radiator && Math.abs(system.radiator.vasOff) > .15) note(c, 'The passive radiator\'s mass and equivalent volume contradict each other by ' + fmt(Math.abs(system.radiator.vasOff) * 100, 0) + '%. The mass is used.', 'error');
       const rows = [];
-      if (result.fb) rows.push(['Box tuning', fmt(result.fb) + ' Hz']); if (system.radiator) rows.push(['Passive radiator resonance, with added mass', fmt(system.radiator.fs) + ' Hz']); if (result.closed) rows.push(['Closed-box resonance', fmt(result.closed.fc) + ' Hz'], ['Closed-box Q, before box losses', fmt(result.closed.qtc, 2)]);
-      const placed = system.space; rows.push(['Level above resonance' + (placed ? ', in a large wall' : ''), fmt(sum.passband) + ' dB']); if (placed) rows.push(['Same, standing free at low frequencies', fmt(sum.passband - 20 * Math.log10(2)) + ' dB'], ['Baffle step, halfway', sum.step === null ? 'Outside 10 Hz–1 kHz' : fmt(sum.step, 0) + ' Hz']);
-      rows.push(['−3 dB point' + (placed ? ', without the baffle step' : ''), sum.f3 === null ? 'Outside 10 Hz–1 kHz' : fmt(sum.f3) + ' Hz'], ['−10 dB point' + (placed ? ', without the baffle step' : ''), sum.f10 === null ? 'Outside 10 Hz–1 kHz' : fmt(sum.f10) + ' Hz'], ['Lowest impedance', near(fmt(sum.lowest.z) + ' Ω', sum.lowest.f)]); table(c, rows);
-      c.append(node('h3', '', 'Limits at ' + s.voltage + ' V')); const travel = ({ peak, f }, xmax) => { const text = near(fmt(peak * 1000, 2) + ' mm', f), part = peak / xmax; return xmax === null ? text : status(text, part > 1 ? 'bad' : part > .7 ? 'warn' : 'ok', part > 1 ? 'over Xmax' : Math.round(part * 100) + '% Xmax'); };
-      const limits = [['Largest excursion above 20 Hz', travel(sum.excursion, d.xmax)]]; if (sum.radiator) limits.push(['Largest passive radiator excursion above 20 Hz', travel(sum.radiator, system.radiator.xmax)]);
-      if (sum.excursionVoltage !== null) limits.push([sum.radiator ? 'Input where cone or passive radiator reaches Xmax above 20 Hz' : 'Input that reaches Xmax above 20 Hz', fmt(sum.excursionVoltage) + ' V']); if (sum.powerVoltage !== null) limits.push(['Input that reaches rated power', fmt(sum.powerVoltage) + ' V']); table(c, limits);
+      if (result.fb) rows.push(['Box tuning', L.fb ? labelled(result.fb, 1, ' Hz', L.fb) : fmt(result.fb) + ' Hz']); if (system.radiator) rows.push(['Passive radiator resonance, with added mass', labelled(system.radiator.fs, 1, ' Hz', L.radiatorFs)]); if (result.closed) rows.push(['Closed-box resonance', labelled(result.closed.fc, 1, ' Hz', L.fc)], ['Closed-box Q, before box losses', labelled(result.closed.qtc, 2, '', L.qtc)]);
+      const placed = system.space; rows.push(['Level above resonance' + (placed ? ', in a large wall' : ''), labelled(sum.passband, 1, ' dB', L.passband)]); if (placed) rows.push(['Same, standing free at low frequencies', labelled(sum.passband - 20 * Math.log10(2), 1, ' dB', L.passbandFree)], ['Baffle step, halfway', sum.step === null ? outside : labelled(sum.step, 0, ' Hz', L.step)]);
+      rows.push(['−3 dB point' + (placed ? ', without the baffle step' : ''), sum.f3 === null ? outside : labelled(sum.f3, 1, ' Hz', L.f3)], ['−10 dB point' + (placed ? ', without the baffle step' : ''), sum.f10 === null ? outside : labelled(sum.f10, 1, ' Hz', L.f10)], ['Lowest impedance', labelled(sum.lowest.z, 1, ' Ω' + at(sum.lowest.f), L.lowest)]); table(c, rows);
+      c.append(node('h3', '', 'Limits at ' + s.voltage + ' V')); const travel = ({ peak, f }, xmax, label) => { const text = labelled(peak * 1000, 2, ' mm' + at(f), label), part = peak / xmax; return xmax === null ? text : status(text, part > 1 ? 'bad' : part > .7 ? 'warn' : 'ok', part > 1 ? 'over Xmax' : Math.round(part * 100) + '% Xmax'); };
+      const limits = [['Largest excursion above 20 Hz', travel(sum.excursion, d.xmax, L.excursion)]]; if (sum.radiator) limits.push(['Largest passive radiator excursion above 20 Hz', travel(sum.radiator, system.radiator.xmax, L.radiator)]);
+      if (sum.excursionVoltage !== null) limits.push([sum.radiator ? 'Input where cone or passive radiator reaches Xmax above 20 Hz' : 'Input that reaches Xmax above 20 Hz', labelled(sum.excursionVoltage, 1, ' V', L.excursionVoltage)]); if (sum.powerVoltage !== null) limits.push(['Input that reaches rated power', labelled(sum.powerVoltage, 1, ' V', L.powerVoltage)]); table(c, limits);
       sum.port.forEach((p, i) => {
         c.append(node('h3', '', names.length > 1 ? names[i] + ' airflow' : 'Port airflow')); const kind = p.peak >= 17 ? 'bad' : p.peak >= 10 ? 'warn' : 'ok';
-        table(c, [['Fastest air, peak', status(near(fmt(p.peak) + ' m/s', p.f), kind, kind === 'bad' ? 'high' : kind === 'warn' ? 'watch' : 'low')], ['Fastest air, RMS', fmt(p.rms) + ' m/s'], ['Mach number', fmt(p.mach, 3)], ['Reynolds number, port diameter', fmt(p.reynolds, 0)], ['Reynolds number, boundary layer', status(fmt(p.layerReynolds, 0), p.layerReynolds > 550 ? 'warn' : 'ok', p.layerReynolds > 550 ? 'turbulent' : 'laminar')], ['Air stroke ÷ port diameter', fmt(p.stroke, 2) + '×']]);
+        table(c, [['Fastest air, peak', status(labelled(p.peak, 1, ' m/s' + at(p.f), L.port[i].peak), kind, kind === 'bad' ? 'high' : kind === 'warn' ? 'watch' : 'low')], ['Fastest air, RMS', labelled(p.rms, 1, ' m/s', L.port[i].peak)], ['Mach number', labelled(p.mach, 3, '', L.port[i].mach)], ['Reynolds number, port diameter', labelled(p.reynolds, 0, '', L.port[i].reynolds)], ['Reynolds number, boundary layer', status(labelled(p.layerReynolds, 0, '', L.port[i].layerReynolds), p.layerReynolds > 550 ? 'warn' : 'ok', p.layerReynolds > 550 ? 'turbulent' : 'laminar')], ['Air stroke ÷ port diameter', labelled(p.stroke, 2, '×', L.port[i].stroke)]]);
       });
-      if (sum.port.length) notes(c, 'simPort', ['The boundary layer in a smooth straight pipe turns turbulent when its Reynolds number passes roughly 500–550. Bends, flares, roughness and the mouths move that point. These numbers describe the flow; none of them alone predicts audible chuffing, and no port-noise level is calculated.', '17 m/s and 10 m/s are the customary marks used in the Geometry workspace.']);
+      if (sum.port.length) notes(c, 'simPort', ['The boundary layer in a smooth straight pipe turns turbulent when its Reynolds number passes roughly 500–550. Bends, flares, roughness and the mouths move that point. These numbers describe the flow; none of them alone predicts audible chuffing. For an estimate of the noise, run the airflow solver.', '17 m/s and 10 m/s are the customary marks used under Air velocity.']);
       c.append(node('h3', '', 'Driver values')); const checks = new Map(d.checks.map(k => [k.key, k]));
-      table(c, ['mms', 'cms', 'vas', 'bl', 'rms', 'qts'].map(k => { const seen = checks.get(k), label = fields[k][0], value = shown(k, d[k]); return [label, k === d.basis ? value + ' (entered)' : !seen ? value + ' (derived)' : status(value + ', entered ' + shown(k, seen.given), seen.level, (seen.off < 0 ? '−' : '+') + fmt(Math.abs(seen.off) * 100, 0) + '%')]; }));
+      table(c, ['mms', 'cms', 'vas', 'bl', 'rms', 'qts'].map(k => { const seen = checks.get(k), label = fields[k][0], value = shown(k, d[k]); if (k === d.basis) return [label, value + ' (entered)']; const e = !seen ? node('span', '', value + ' (derived)') : status(value + ', entered ' + shown(k, seen.given), seen.level, (seen.off < 0 ? '−' : '+') + fmt(Math.abs(seen.off) * 100, 0) + '%'); e.append(errorOf(L.driver[k])); return [label, e]; }));
       if (checks.has('xmech')) note(c, 'Xmech is smaller than Xmax. The mechanical limit cannot come before the linear limit.', 'error');
       const { mi, mn, mo, word, frac, sub, sup, mrow, paren } = math, jw = mrow(mi('j'), mi('ω')), Zb = sub(mi('Z'), word('box')), Sd = sub(mi('S'), mi('d'));
       notes(c, 'simDriverValues', ['Suspension and mass come from the value marked entered, with Fs. Bl comes from Qes and Rms from Qms. Percentages show how far a redundant entry is from what the others imply: within 5% is normal rounding, above 15% is a contradiction.'], [
@@ -254,7 +330,7 @@
         [[mrow(word('Bl'), mo('='), '<msqrt>' + frac(mrow(mn(2), mi('π'), sub(mi('f'), mi('s')), sub(mi('M'), word('ms')), sub(mi('R'), mi('e'))), sub(mi('Q'), word('es'))) + '</msqrt>')], 'Force factor.'],
         [[mrow(sub(mi('R'), word('ms')), mo('='), frac(mrow(mn(2), mi('π'), sub(mi('f'), mi('s')), sub(mi('M'), word('ms'))), sub(mi('Q'), word('ms'))))], 'Mechanical resistance.']]);
       const m = clear('simModel');
-      table(m, [['Model', 'Linear, lumped driver and box'], ['Ports', 'Lossy transmission line'], ['Placement', system.space ? 'Free-standing, boundary elements' : 'In an infinite wall'], ['Driver data', s.driver.source], ['Checked against theory', status('Yes', 'ok', 'verified')], ['Checked against measurements', status('Port tuning, closed-box level', 'warn', 'partly')], ['Uncertainty', 'Not quantified']]);
+      table(m, [['Model', 'Linear, lumped driver and box'], ['Ports', 'Lossy transmission line'], ['Placement', system.space ? 'Free-standing, boundary elements' : 'In an infinite wall'], ['Driver data', s.driver.source], ['Checked against theory', status('Yes', 'ok', 'verified')], ['Checked against measurements', status('Port tuning, closed-box level', 'warn', 'partly')], ['Uncertainty', 'See the label beside each value']]);
       note(m, 'Expect results no better than the driver data. Real samples commonly differ from a datasheet, most of all in Fs, Vas and Q.');
       notes(m, 'simModel', ['Measurements: three published ports of known shape (straight, rounded and elliptical; Salvatti, Button and Devantier, AES preprint 4855) tune within 1.5% of the prediction. In one published vented box the lower impedance peak agreed within 1% and the tuning within 6%, but the peaks set by the driver were 15–21% off, where the author doubted the driver data. For one driver, the Dayton Audio RS100-4, the level predicted from the maker\'s parameters is within 1.5 dB of the maker\'s 1 m measurement from 80 Hz to 1 kHz; for two Seas woofers in closed boxes it is within 1 dB of the maker\'s measurement from 63 to 250 Hz, once 6 dB is taken off because those boxes stood free. At the lowest frequencies, below 60 Hz for the Dayton and 45 Hz for the Seas drivers, the measured levels fall faster than predicted. Response of a vented box, excursion, air speed and losses have not been compared with measurements.',
         'Assumes: rigid piston motion, constant driver values, uniform box pressure, plane waves in the ports, smooth port walls, and a distant on-axis listener.',
@@ -269,14 +345,16 @@
         [[mrow(mi('p'), mo('='), frac(mrow(jw, mi('ρ')), mrow(mn(2), mi('π'), mi('r'))), paren(sub(mi('U'), word('cone')), mo('+'), sub(mi('U'), word('port')), mo('+'), sub(mi('U'), word('leak'))))], 'Pressure at r = 1 m from the total volume velocity, into half space. For a free-standing box each U is first multiplied by its own H.'],
         ...(system.space ? [[[mrow(mi('H'), mo('='), frac(mrow(mi('P'), paren(mi('x'))), mrow(mn(2), sub(mi('P'), word('wave'))))), mrow(frac(mi('P'), mn(2)), mo('='), sub(mi('P'), word('wave')), mo('+'), mo('∮'), mi('P'), frac(mrow(mo('∂'), mi('G')), mrow(mo('∂'), mi('n'))), mi('d'), mi('S')), mrow(mi('G'), mo('='), frac(sup(mi('e'), mrow(mo('−'), mi('j'), mi('k'), mi('r'))), mrow(mn(4), mi('π'), mi('r'))))], 'Free-standing box: P is the pressure a wave from the listener makes on the box surface. By reciprocity it gives what the listener hears from a source at x.']] : []),
           [[mrow(sub(mi('τ'), mi('g')), mo('='), mo('−'), frac(mrow(mi('d'), mi('φ')), mrow(mi('d'), mi('ω'))))], 'Group delay.']]);
-      const out = node('div', 'buttons'); m.append(out); button(out, 'Export data (CSV)', () => download(toCSV(result, names), 'text/csv', 'speaker-response', 'csv'));
+      const out = node('div', 'buttons'); m.append(out); button(out, 'Export data (CSV)', () => download(toCSV(result, names, last.errors), 'text/csv', 'speaker-response', 'csv'));
     }
     /* Panel resonances need no driver, so they are shown on their own. */
     function drawPanels({ modulus, density, poisson, bracesW, bracesH, bracesD }, { size, thickness }) { // size: interior
       const c = clear('simPanelOut'), absent = [['elastic modulus', modulus], ['density', density], ['Poisson\'s ratio', poisson]].filter(x => x[1] === null).map(x => x[0]);
       if (!size) return note(c, 'Works for the rectangular cabinet only, not for an imported mesh.'); if (absent.length) return note(c, 'Still needed: ' + absent.join(', ') + '.');
       const { units, panel } = root.SPM; let panels; try { panels = panel.cabinet({ ...size, braces: { w: bracesW, h: bracesH, d: bracesD } }, { modulus: units.toSI(modulus, 'GPa'), density, poisson, thickness }); } catch (e) { if (!(e instanceof RangeError)) throw e; return note(c, e.message, 'error'); }
-      c.append(node('h3', '', 'Lowest panel resonance')); table(c, panels.map(p => [p.name + ', ' + fmt(p.a * 1000, 0) + ' × ' + fmt(p.b * 1000, 0) + ' mm', fmt(p.low, 0) + '–' + fmt(p.high, 0) + ' Hz']));
+      const size0 = size, tol = get().simulation.tolerance, solve = change => panel.cabinet({ ...size0, ...change, braces: { w: bracesW, h: bracesH, d: bracesD } }, { modulus: units.toSI(modulus, 'GPa'), density, poisson, thickness, ...change }), k = tol.material / 100, mm = tol.dimension / 1000;
+      const moved = [['Stiffness', 'modulus', units.toSI(modulus, 'GPa') * k, units.toSI(modulus, 'GPa')], ['Density', 'density', density * k, density], ['Dimensions', 'thickness', mm, thickness], ...['w', 'h', 'd'].map(x => ['Dimensions', x, mm, size[x]])].filter(x => x[2] > 0 && x[2] < x[3]).map(([name, key, by, now]) => ({ name, pair: [solve({ [key]: now - by }), solve({ [key]: now + by })] }));
+      c.append(node('h3', '', 'Lowest panel resonance')); table(c, panels.map((p, i) => [p.name + ', ' + fmt(p.a * 1000, 0) + ' × ' + fmt(p.b * 1000, 0) + ' mm', (e => { const text = node('span', '', fmt(p.low, 0) + '–' + fmt(p.high, 0) + ' Hz'); text.append(errorOf(e)); return text; })(un.combine(un.models.panel, un.inputs(p.low, moved.map(({ name, pair }) => ({ name, pair: pair.map(x => x[i].low) })))))]));
       if (panels.some(p => p.thick)) note(c, 'Some spans are shorter than ten times the wall thickness. The thin-plate model reads high there.');
       note(c, 'The low figure is for edges that can turn, the high one for edges held rigid. A glued cabinet lies between them. Not checked against measurements.');
       const { mi, mn, mo, frac, sup, mrow, paren } = math;
@@ -286,18 +364,29 @@
     }
     /* Recalculates and redraws. */
     function update() {
+      errorLabel.hide();
       drawPanels(get().simulation.panel, get().geometry);
-      const { simulation: s, geometry } = get(), empty = $('simEmpty'), warn = text => { last = null; empty.hidden = false; $('simReady').hidden = true; clear('simResults'); clear('simModel'); clear('simCharts'); $('simEmptyText').textContent = text; note($('simResults'), text); };
+      const { simulation: s, geometry } = get(), empty = $('simEmpty'), warn = text => { last = null; drawSolved(); empty.hidden = false; $('simReady').hidden = true; clear('simResults'); clear('simModel'); clear('simCharts'); clear('chartPicks'); $('simEmptyText').textContent = text; note($('simResults'), text); };
       try {
         const system = buildSystem(s, geometry);
         if (system.missing) return warn('Still needed' + (system.of ? ' for the ' + system.of : '') + ': ' + system.missing.map(k => k === 'mms' ? 'moving mass or equivalent volume' : fields[k][0]).join(', ') + '.');
-        const result = root.SPM.box.sweep(system, { voltage: s.voltage }); last = { result, sum: summarize(result) };
+        const result = root.SPM.box.sweep(system, { voltage: s.voltage }); last = { result, sum: summarize(result) }; last.errors = findErrors(s, last, geometry);
       } catch (e) { if (!(e instanceof RangeError)) throw e; return warn(e.message); }
-      empty.hidden = true; $('simReady').hidden = false; drawCharts(s, geometry.names); drawResults(s, geometry.names);
+      empty.hidden = true; $('simReady').hidden = false; drawSolved(); drawCharts(s, geometry.names); drawResults(s, geometry.names);
+    }
+    /* Losses at high air speed from an airflow solution: { frequency, losses } or null. Redraws only when something changed. */
+    function withLosses(found) {
+      const key = JSON.stringify(found); if (!last || !found && !last.solved || last.solved && last.lossKey === key) return; last.lossKey = key; const { system } = last.result, fits = found && system.kind === 'Ported' && found.losses.length === system.ducts.length;
+      last.solved = fits ? { frequency: found.frequency, ...root.SPM.box.sweep({ ...system, losses: found.losses }, { voltage: last.result.voltage }) } : null; const { simulation: s, geometry } = get(); drawCharts(s, geometry.names); drawSolved();
+    }
+    function drawSolved() {
+      const host = clear('simSolved'), { solved } = last ?? {}; if (!solved) return; const peaks = solved.rows[0].flows.map((_, i) => Math.max(...solved.rows.map(r => r.flows[i].peak))), fast = Math.max(...peaks), fastest = peaks.indexOf(fast), near = solved.rows.reduce((a, r) => Math.abs(Math.log(r.f / solved.frequency)) < Math.abs(Math.log(a.f / solved.frequency)) ? r : a), plain = last.result.rows[solved.rows.indexOf(near)];
+      host.append(node('h3', '', 'With solved losses')); table(host, [['Highest port air speed', labelled(fast, 1, ' m/s', un.combine(un.models.solvedFlow, last.errors.labels.port[fastest].peak.parts.filter(p => p.name !== 'Model')))], ['Change in level at ' + fmt(near.f, 0) + ' Hz', labelled(near.spl - plain.spl, 1, ' dB', un.combine(un.levelChange(near.spl - plain.spl)))]]);
+      note(host, 'From the airflow solution at ' + fmt(solved.frequency, 1) + ' Hz. Dashed beyond half an octave from there, where the loss is only assumed to follow the same law. The new curves have the errors of the old ones and that of the loss, ' + un.text(un.models.solvedLoss) + '.' + (solved.rows.every(r => r.settled !== false) ? '' : ' At some frequencies port speed and loss did not come to agree.'));
     }
     $('simExample').onclick = () => { Object.assign(get().simulation.driver, defaults().driver, example); buildInputs(); change(); };
-    return { buildInputs, importDriver, update, get last() { return last; } };
+    return { buildInputs, importDriver, update, showCharts, withLosses, get last() { return last; } };
   }
-  const api = { defaults, limits, options, fields, example, rs100, parseEntry, buildSystem, summarize, toCSV, createView };
+  const api = { defaults, limits, options, fields, example, rs100, parseEntry, airOf, buildSystem, summarize, findErrors, toCSV, createView };
   (root.SPM ||= {}).simulation = api; if (typeof module === 'object') module.exports = api;
 })(globalThis);

@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const units = require('../assets/js/physics/units.js');
 const { air: makeAir, saturation } = require('../assets/js/physics/air.js');
 const driver = require('../assets/js/physics/driver.js');
-const { portResponse, portMass, flowNumbers } = require('../assets/js/physics/port.js');
+const port = require('../assets/js/physics/port.js'), { portResponse, portMass, flowNumbers } = port;
 const box = require('../assets/js/physics/box.js');
 
 const PI = Math.PI;
@@ -398,6 +398,22 @@ test('electrical input power equals the sum of every loss', t => {
   report(t, 'power balance', worst);
 });
 
+test('losses at high air speed: the resistance, the balance with the flow, and the power they take', () => {
+  // What a sine flow loses per cycle to ½ρK|u|u, by direct summation, against the resistance.
+  const K = .7, area = S(.02), Q = .03, n = 20000; let lost = 0; for (let i = 0; i < n; i++) { const u = Q * Math.sin(2 * PI * (i + .5) / n) / area; lost += .5 * room.density * K * Math.abs(u) * u * u * area / n; }
+  near(port.lossResistance(K, area, Q, room), lost / (Q * Q / 2), 1e-6); near(port.lossFactor(port.lossResistance(K, area, Q, room), area, Q, room), K, 1e-12);
+  const ducts = [tube(.02, .18), tube(.015, .12)], losses = [{ factor: .6, area: S(.02) }, { factor: 1.1, area: S(.015) }], base = { ducts, ql: 9, qa: 25, qp: 35, volume: .03 };
+  assert.deepEqual(at(vented({ ...base, losses: losses.map(l => ({ ...l, factor: 0 })) }), 40), at(vented(base), 40)); let quiet = 0;
+  for (const f of [15, 30, 40, 55, 120]) for (const volts of [.01, 2.83, 40]) {
+    const sys = vented({ ...base, losses }), d = sys.driver, a = at(sys, f, volts), plain = at(vented(base), f, volts), w0 = 2 * PI * small(sys).fb, Cb = sys.volume / (room.density * room.speed ** 2); assert.ok(a.settled);
+    a.portFlows.forEach((p, k) => near(p.extra - plain.portFlows[k].extra, port.lossResistance(losses[k].factor, losses[k].area, Math.SQRT2 * C.of(p.inner).size, room), 1e-5));
+    const compress = C.of(a.coneFlow).plus(a.portFlows.reduce((sum, p) => sum.plus(p.inner), new C(0))).plus(a.leakFlow).size, open = a.portFlows.reduce((sum, p, k) => sum + C.of(p.inner).size ** 2 * (p.extra + port.portResponse(ducts[k], a.w, room).impedance[0]), 0);
+    near(a.coilPower + d.rms * C.of(a.velocity).size ** 2 + C.of(a.pressure).size ** 2 * w0 * Cb / 9 + compress ** 2 / (w0 * Cb * 25) + open, a.inputPower, 1e-6, f + ' Hz at ' + volts + ' V');
+    if (f === 40) { const less = C.of(a.portFlow).size / C.of(plain.portFlow).size; if (volts === .01) quiet = less; else assert.ok(less < quiet); }
+  }
+  assert.ok(quiet > .99);
+});
+
 test('duct is passive and its two-port is reciprocal', () => {
   // Reciprocity: outlet flow per inlet pressure with the outlet loaded equals the same with the taper reversed and loads exchanged.
   const w = 2 * PI * 220, radii = [.05, .04, .032, .027], make = (rs, a, b) => ({ segments: rs.map(r => ({ length: .06, area: S(r), perimeter: 2 * PI * r })), outerEnd: a, innerEnd: b, flanged: true });
@@ -562,11 +578,8 @@ test('flared mouths match a finite-element solution within 0.06 mouth radii', t 
 
 /* ---------- Port geometry of the page ---------- */
 
-/* The bore functions of app.js, cut out by name, with the few things they use from around them. The room is off. */
-const bore = (() => {
-  const text = require('node:fs').readFileSync(require('node:path').join(__dirname, '../assets/js/app.js'), 'utf8'), from = text.indexOf('  function profile('), to = text.indexOf('  /* First open-open pipe resonance'); assert.ok(from > 0 && to > from);
-  return new Function('SPM', `const FREE_END = .6133, FLANGED_END = 8 / (3 * Math.PI), clamp = (x, a, b) => Math.max(a, Math.min(b, x)), roomEnd = () => 0, state = { box: { t: 18 } }; ${text.slice(from, to)}; return { effective, duct, boreInertia };`)({ port: require('../assets/js/physics/port.js') });
-})();
+/* The page's bore functions. The shift is 0 in these ports, so the outside mouth is flanged; the room is off. */
+const bore = (() => { const shape = require('../assets/js/geometry/port-shape.js'), placed = { flanged: true }; return { ...shape, effective: p => shape.effective(p, placed), duct: p => shape.duct(p, placed) }; })();
 
 test('page port length includes the flare inertia, in millimetres and for the round bore of equal area', () => {
   const base = { section: 'Round', r: 25, rw: 80, rh: 30, flare: 40, straight: 50, innerStraight: 10, angle: 0, radius: 40, inside: 1.6, outside: 2.4, shape: 'S-curve', shift: 0, dir: 'Up' }, FREE = .6133, FLANGED = 8 / (3 * PI);

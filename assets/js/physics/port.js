@@ -37,6 +37,9 @@
     const nu = air.viscosity / air.density, D = 4 * area / perimeter, layer = Math.sqrt(2 * nu / w);
     return { peak, rms: peak / Math.SQRT2, mach: peak / air.speed, reynolds: peak * D / nu, layer, layerReynolds: peak * layer / nu, stroke: 2 * peak / (w * D), diameter: D };
   }
-  const api = { flareInertia, portResponse, portMass, flowNumbers };
+  /* Loss at high air speed, Δp = ½ρK|u|u with u in the narrowest place. For a swing of the flow with peak Q its share at the driving frequency is that of a resistance 8/(3π) · ½ρK·Q/S². The other way round it gives K from what a flow solution
+     loses beyond the calm-air loss of portResponse. */
+  const lossResistance = (K, area, peak, air) => 4 / (3 * Math.PI) * air.density * K * peak / area ** 2, lossFactor = (resistance, area, peak, air) => resistance / lossResistance(1, area, peak, air);
+  const api = { flareInertia, portResponse, portMass, flowNumbers, lossResistance, lossFactor };
   if (typeof module === 'object') module.exports = api; else (root.SPM ||= {}).port = api;
 })(globalThis);

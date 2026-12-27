@@ -19,6 +19,7 @@
       --series-1: #257de0;
       --series-2: #f47230;
       --series-3: #00b894;
+      --series-4: #a63fc4;
       --font: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
       --mono: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
     }
@@ -44,6 +45,7 @@
         --series-1: #338ced;
         --series-2: #e76624;
         --series-3: #00a888;
+        --series-4: #b466e0;
         color-scheme: dark
       }
     }
@@ -68,6 +70,7 @@
       --series-1: #338ced;
       --series-2: #e76624;
       --series-3: #00a888;
+      --series-4: #b466e0;
       color-scheme: dark
     }
 
@@ -93,22 +96,102 @@
     .topbar {
       display: flex;
       align-items: center;
-      gap: 28px;
-      padding: 12px 20px 0
+      gap: 6px 18px;
+      padding: 7px 14px;
+      border-bottom: 1px solid var(--line);
+      background: var(--panel)
     }
 
     .topbar h1 {
-      font-size: 15px;
+      font-size: 14px;
       font-weight: 600;
       white-space: nowrap
     }
 
-    .headline {
+    .topbar .buttons {
+      flex-wrap: nowrap;
+      align-items: center
+    }
+
+    .topbar button {
+      padding: 5px 8px;
+      white-space: nowrap
+    }
+
+    .tools {
       display: flex;
-      flex: 1;
-      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px 18px;
+      margin-left: auto
+    }
+
+    #moreTools {
+      display: none
+    }
+
+    button.icon {
+      display: inline-flex;
+      align-items: center;
       justify-content: center;
-      gap: 4px 36px
+      flex: none;
+      padding: 5px;
+      border-color: transparent;
+      background: none;
+      color: var(--muted)
+    }
+
+    button.icon:hover {
+      background: var(--field);
+      color: var(--fg)
+    }
+
+    button.icon.on {
+      color: var(--accent);
+      background: var(--field)
+    }
+
+    button:disabled {
+      opacity: .4;
+      cursor: default
+    }
+
+    .icon path,
+    .view-toggle path {
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.8;
+      stroke-linecap: round;
+      stroke-linejoin: round
+    }
+
+    .bar-field {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-left: 6px;
+      font-size: 12px;
+      color: var(--muted);
+      white-space: nowrap
+    }
+
+    .topbar .bar-field input,
+    .topbar .bar-field select {
+      width: 74px;
+      flex: none;
+      padding: 4px 6px;
+      color: var(--fg)
+    }
+
+    .topbar .bar-field select {
+      width: 112px
+    }
+
+    .headline {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px 14px;
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--line)
     }
 
     .stat span {
@@ -140,22 +223,205 @@
 
     .app {
       display: grid;
-      grid-template-columns: 350px minmax(280px, 1fr) 350px;
-      gap: 12px;
+      grid-template: "left dl stage dr right" minmax(0, 1fr) "left dl dg dr right" 6px "left dl graphs dr right" var(--graphs) / var(--left) 6px minmax(240px, 1fr) 6px var(--right);
       flex: 1;
-      min-height: 0;
-      padding: 12px
+      min-height: 0
+    }
+
+    .app[data-graphs=side] {
+      grid-template: "left dl stage dg graphs dr right" minmax(0, 1fr) / var(--left) 6px minmax(240px, 1fr) 6px minmax(200px, var(--beside)) 6px var(--right)
+    }
+
+    .app[data-graphs=closed] {
+      grid-template: "left dl stage dr right" minmax(0, 1fr) / var(--left) 6px minmax(240px, 1fr) 6px var(--right)
+    }
+
+    .app[data-graphs=full] {
+      grid-template: "graphs" minmax(0, 1fr) / minmax(0, 1fr)
+    }
+
+    .left { grid-area: left }
+    .right { grid-area: right }
+    .stage { grid-area: stage }
+    .graphs { grid-area: graphs }
+    #divideLeft { grid-area: dl }
+    #divideRight { grid-area: dr }
+    #divideGraphs { grid-area: dg }
+
+    .app[data-graphs=full]>:not(.graphs),
+    .app[data-graphs=closed]>:is(.graphs, #divideGraphs),
+    .app[data-left=false]>:is(.left, #divideLeft),
+    .app[data-right=false]>:is(.right, #divideRight) {
+      display: none
+    }
+
+    .app[data-left=false] {
+      --left: 0px !important
+    }
+
+    .divider {
+      background: var(--line);
+      background-clip: content-box;
+      padding: 2.5px 0;
+      cursor: row-resize;
+      touch-action: none
+    }
+
+    .divider.upright,
+    .app[data-graphs=side]>#divideGraphs {
+      padding: 0 2.5px;
+      cursor: col-resize
+    }
+
+    .divider:hover,
+    .divider:focus-visible {
+      background-color: var(--accent);
+      outline: none
     }
 
     .panel,
     .stage {
       background: var(--panel);
-      border: 1px solid var(--line);
-      border-radius: 12px;
       min-width: 0;
+      min-height: 0;
       overflow: auto;
       scrollbar-width: thin;
       scrollbar-color: var(--line) transparent
+    }
+
+    .tabs {
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      display: flex;
+      background: var(--panel);
+      border-bottom: 1px solid var(--line)
+    }
+
+    .tabs button {
+      flex: 1;
+      padding: 10px;
+      border: 0;
+      border-bottom: 2px solid transparent;
+      border-radius: 0;
+      background: none;
+      color: var(--muted)
+    }
+
+    .tabs button[aria-selected=true] {
+      color: var(--fg);
+      border-bottom-color: var(--accent)
+    }
+
+    .tree {
+      padding: 6px 8px 8px;
+      border-bottom: 1px solid var(--line)
+    }
+
+    .tree-row {
+      display: flex;
+      align-items: center;
+      min-height: 28px;
+      border-radius: 6px
+    }
+
+    .tree-row.chosen {
+      background: var(--field);
+      box-shadow: inset 2px 0 var(--accent)
+    }
+
+    .tree-name,
+    .tree-name:hover {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 4px;
+      border: 0;
+      background: none;
+      text-align: left;
+      font: 500 12.5px var(--font);
+      overflow-wrap: anywhere
+    }
+
+    span.tree-name {
+      color: var(--muted)
+    }
+
+    .tree-name i {
+      flex: none;
+      width: 9px;
+      height: 9px;
+      border-radius: 50%
+    }
+
+    .tree-row .icon {
+      padding: 4px
+    }
+
+    .graph-head {
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 6px 12px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--line)
+    }
+
+    .graph-head h2 {
+      padding: 0;
+      font-size: 13px
+    }
+
+    .graph-head .buttons {
+      flex-wrap: nowrap
+    }
+
+    .chart-picks {
+      display: flex;
+      flex: 1;
+      gap: 4px;
+      min-width: 0;
+      overflow-x: auto;
+      scrollbar-width: none
+    }
+
+    .chart-picks button {
+      flex: none;
+      padding: 3px 8px;
+      color: var(--muted)
+    }
+
+    .chart-picks button.active,
+    .chart-picks button.active:hover {
+      background: var(--field);
+      border-color: var(--line);
+      color: var(--fg)
+    }
+
+    .app[data-graphs=side] .graph-head {
+      flex-wrap: wrap
+    }
+
+    .app[data-graphs=side] .chart-picks {
+      order: 1;
+      flex-basis: 100%
+    }
+
+    .statusbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      min-height: 26px;
+      padding: 3px 14px;
+      border-top: 1px solid var(--line);
+      background: var(--panel);
+      font-size: 12px
     }
 
     h1,
@@ -467,20 +733,12 @@
       touch-action: none
     }
 
-    .views {
-      align-items: center;
-      position: absolute;
-      top: 12px;
-      left: 12px;
-      right: 12px
-    }
-
     .stage-foot {
       position: absolute;
       bottom: 12px;
       left: 12px;
       max-width: calc(100% - 24px);
-      max-height: calc(100% - 116px);
+      max-height: calc(100% - 24px);
       display: flex;
       flex-direction: column;
       align-items: flex-start;
@@ -513,16 +771,6 @@
       display: flex
     }
 
-    .view-toggle path {
-      fill: none;
-      stroke: currentColor;
-      stroke-width: 2;
-      stroke-linecap: round
-    }
-
-    #airflow {
-      margin-left: auto
-    }
 
     .flow-legend {
       flex: 0 1 auto;
@@ -578,6 +826,53 @@
       grid-column: 1 / -1
     }
 
+    .flow-pick.three {
+      grid-template-columns: repeat(auto-fit, minmax(60px, 1fr))
+    }
+
+    .solve-picks {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px;
+      margin: 6px 0
+    }
+
+    .solve-picks button {
+      display: grid;
+      gap: 1px;
+      padding: 5px 7px;
+      text-align: left
+    }
+
+    .solve-picks .note {
+      margin: 0;
+      color: inherit;
+      font-size: 11px;
+      opacity: .85
+    }
+
+    .solve-buttons {
+      display: flex;
+      gap: 4px;
+      margin: 4px 0
+    }
+
+    .solve-buttons button {
+      flex: 1
+    }
+
+    .solve progress {
+      width: 100%;
+      height: 6px;
+      accent-color: var(--accent)
+    }
+
+    .solve + .note + div {
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px solid var(--line)
+    }
+
     .flow-legend .scale {
       margin-bottom: 5px
     }
@@ -601,28 +896,31 @@
       white-space: nowrap
     }
 
+    .speed-label.ok {
+      background: var(--ok-bg);
+      color: var(--ok)
+    }
+
+    .speed-label.warn {
+      background: var(--warn-bg);
+      color: var(--warn)
+    }
+
+    .speed-label.bad {
+      background: var(--bad-bg);
+      color: var(--bad)
+    }
+
     .message {
-      position: absolute;
-      top: 56px;
-      left: 50%;
-      max-width: calc(100% - 28px);
-      padding: 8px 14px;
-      border-radius: 8px;
-      background: var(--fg);
-      color: var(--bg);
       opacity: 0;
-      transform: translate(-50%, -8px);
-      transition: opacity .25s, transform .25s;
-      pointer-events: none
+      transition: opacity .25s
     }
 
     .message.show {
-      opacity: 1;
-      transform: translate(-50%, 0)
+      opacity: 1
     }
 
     .message.bad {
-      background: var(--bad-bg);
       color: var(--bad)
     }
 
@@ -643,6 +941,12 @@
 
     .plot .zero {
       stroke: var(--muted)
+    }
+
+    .plot .band {
+      stroke: none;
+      fill: var(--accent);
+      opacity: .14
     }
 
     .plot .line {
@@ -680,14 +984,14 @@
     }
 
     td:first-child {
+      width: 47%;
       color: var(--muted);
       padding-right: 7px
     }
 
     td:last-child {
       font-variant-numeric: tabular-nums;
-      text-align: right;
-      white-space: nowrap
+      text-align: right
     }
 
     .card {
@@ -778,6 +1082,88 @@
       color: var(--bad)
     }
 
+    .error-label {
+      margin-left: 6px;
+      padding: 0 3px;
+      border: 0;
+      border-radius: 4px;
+      background: none;
+      color: var(--muted);
+      font: inherit;
+      font-size: 11px;
+      font-weight: 400;
+      white-space: nowrap;
+      cursor: help
+    }
+
+    td>span .error-label {
+      display: inline-block;
+      margin-left: 4px
+    }
+
+    .error-label.soft {
+      font-style: italic
+    }
+
+    .error-label:hover,
+    .error-label[aria-expanded=true] {
+      background: var(--field);
+      color: var(--fg)
+    }
+
+    .dialog {
+      width: min(440px, calc(100vw - 24px));
+      max-height: calc(100vh - 24px);
+      padding: 18px;
+      overflow: auto;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: var(--panel);
+      color: var(--fg)
+    }
+
+    .dialog::backdrop {
+      background: rgba(0, 0, 0, .45)
+    }
+
+    .dialog h2 {
+      margin: 0 0 12px;
+      padding: 0;
+      font-size: 15px;
+      overflow-wrap: anywhere
+    }
+
+    .dialog .buttons {
+      margin-top: 14px
+    }
+
+    .mesh-size {
+      margin: 12px 0 4px;
+      font-weight: 600
+    }
+
+    .error-tip {
+      position: fixed;
+      z-index: 30;
+      width: min(290px, calc(100vw - 16px));
+      padding: 10px 12px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--panel);
+      box-shadow: 0 6px 24px rgba(0, 0, 0, .22);
+      font-size: 12px;
+      pointer-events: none
+    }
+
+    .error-tip[hidden] {
+      display: none
+    }
+
+    .error-tip p {
+      margin: 4px 0;
+      color: var(--muted)
+    }
+
     .gauge {
       display: grid;
       grid-template-columns: minmax(0, 1fr) auto;
@@ -839,10 +1225,10 @@
 
     /* Response workspace */
     .panel-head {
+      padding: 10px 16px 6px;
       display: flex;
       align-items: center;
-      justify-content: space-between;
-      padding-right: 16px
+      justify-content: space-between
     }
 
     .required {
@@ -851,14 +1237,11 @@
       font: 500 11px var(--font)
     }
 
-    .sim-stage {
-      padding: 14px
-    }
-
     .sim-charts {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
-      gap: 14px 22px
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+      gap: 14px 22px;
+      padding: 10px 14px 14px
     }
 
     .sim-chart {
@@ -868,25 +1251,76 @@
 
     .sim-chart figcaption {
       display: flex;
+      flex-wrap: wrap;
       align-items: baseline;
-      gap: 8px
+      gap: 0 8px
     }
 
     .sim-chart figcaption strong {
       font-weight: 600
     }
 
-    .sim-chart figcaption .note:last-child {
-      margin-left: auto;
-      font-variant-numeric: tabular-nums
+    .sim-chart .where {
+      position: absolute;
+      top: 8px;
+      right: 10px;
+      margin: 0;
+      padding: 1px 6px;
+      border-radius: 5px;
+      background: var(--panel);
+      font-variant-numeric: tabular-nums;
+      pointer-events: none
+    }
+
+    .sim-chart .where:empty {
+      display: none
     }
 
     .sim-legend {
       display: flex;
-      gap: 14px;
+      gap: 8px;
+      white-space: nowrap;
       min-height: 20px;
       font-size: 12px;
       font-variant-numeric: tabular-nums
+    }
+
+    .sim-legend button {
+      padding: 0 5px;
+      border: 1px solid transparent;
+      border-radius: 5px;
+      background: none;
+      font: inherit
+    }
+
+    .sim-legend button.on {
+      border-color: var(--line)
+    }
+
+    .plot .series.band {
+      stroke: none;
+      opacity: .16
+    }
+
+    .plot .b1 {
+      fill: var(--series-1)
+    }
+
+    .plot .b2 {
+      fill: var(--series-2)
+    }
+
+    .plot .b3 {
+      fill: var(--series-3)
+    }
+
+    .plot .b4 {
+      fill: var(--series-4)
+    }
+
+    .plot .dot {
+      stroke: var(--panel);
+      stroke-width: 2
     }
 
     .sim-legend i {
@@ -913,6 +1347,10 @@
       background: var(--series-3)
     }
 
+    .sim-legend .s4 {
+      background: var(--series-4)
+    }
+
     .plot .series {
       stroke-width: 2;
       stroke-linejoin: round
@@ -930,6 +1368,10 @@
       stroke: var(--series-3)
     }
 
+    .plot .s4 {
+      stroke: var(--series-4)
+    }
+
     .plot .limit {
       stroke: var(--bad);
       stroke-dasharray: 5 4
@@ -941,7 +1383,7 @@
       align-items: flex-start;
       gap: 12px;
       max-width: 46ch;
-      margin: 12vh auto 0
+      margin: 24px auto
     }
 
     .sim-empty h2 {
@@ -949,28 +1391,75 @@
       font-size: 20px
     }
 
-    #workResponse td:last-child {
+    :is(#simResults, #simModel, #simPanelOut) td:last-child {
       white-space: normal
     }
 
-    @media(max-width:1050px) {
-      .app {
-        grid-template-columns: 270px minmax(250px, 1fr) 290px
+    @media(max-width:1560px) {
+
+      .topbar,
+      .tools {
+        column-gap: 10px
       }
 
       .topbar {
-        flex-wrap: wrap;
-        gap: 8px 20px
+        flex-wrap: wrap
       }
 
-      .headline {
-        order: 1;
-        flex-basis: 100%;
-        justify-content: flex-start
+      .topbar .view-toggle {
+        gap: 5px;
+        font-size: 12px
+      }
+    }
+
+    /* The lesser tools move into a menu when the bar gets tight. */
+    @media(max-width:1436px) {
+      .topbar {
+        position: relative;
+        z-index: 3
       }
 
-      .topbar h1 {
-        flex: 1
+      #moreTools {
+        display: inline-flex
+      }
+
+      #panels {
+        margin-left: auto
+      }
+
+      .tools {
+        display: none
+      }
+
+      .tools[data-open=true] {
+        position: absolute;
+        top: 100%;
+        right: 8px;
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 10px;
+        max-width: calc(100vw - 16px);
+        padding: 12px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: var(--panel);
+        box-shadow: 0 6px 24px #0004
+      }
+
+      .tools .buttons {
+        flex-wrap: wrap
+      }
+    }
+
+    @media(max-width:1100px) {
+      .app {
+        --left: 270px !important;
+        --right: 290px !important
+      }
+
+      .app[data-graphs=side] {
+        --beside: 220px !important
       }
     }
 
@@ -979,13 +1468,30 @@
         height: auto
       }
 
-      .app {
-        grid-template-columns: 1fr
+      .topbar {
+        flex-wrap: wrap
       }
 
-      .stage,
-      .sim-stage {
-        grid-row: 1
+      .app,
+      .app[data-graphs] {
+        display: flex;
+        flex-direction: column
+      }
+
+      .topbar .playback {
+        flex-wrap: wrap
+      }
+
+      .stage {
+        order: -2
+      }
+
+      .graphs {
+        order: -1
+      }
+
+      .divider {
+        display: none
       }
 
       canvas {
@@ -1006,7 +1512,17 @@
       }
 
       .panel {
-        overflow: visible
+        overflow: visible;
+        border-top: 1px solid var(--line)
+      }
+
+      .graph-head {
+        flex-wrap: wrap
+      }
+
+      .chart-picks {
+        order: 1;
+        flex-basis: 100%
       }
     }
 

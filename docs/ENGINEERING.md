@@ -18,15 +18,25 @@ A static site with plain scripts, no build step and no server. It is published a
 | Driver, box and port or passive radiator together | `assets/js/physics/box.js` | Frequency sweep. |
 | Sound around a free-standing box | `assets/js/physics/diffraction.js` | Boundary elements, once per box shape. |
 | Cabinet panels | `assets/js/physics/panel.js` | Lowest bending resonances. |
-| Walls, wall layers and eddies of the airflow view | `assets/js/physics/airflow.js` | Works in any consistent units; the view uses mm and s. |
-| Hardware acceleration of the airflow view | `assets/js/airflow-gpu.js` | Repeats `stepTracer` of `app.js` in a shader. Change both together. |
-| Response workspace | `assets/js/simulation.js` | Inputs, unit conversion, charts, results. No equations beyond summaries of a sweep. |
-| 3D model, clearances, room, airflow and sound views | `assets/js/app.js` | Existing program. Works in millimetres. |
+| Error figures | `assets/js/physics/uncertainty.js` | The only place with such figures, each with its source. How parts are combined. |
+| Error labels | `assets/js/view/error-label.js` | The label beside a value and what it shows on hover, focus or tap. |
+| Airflow solver | `assets/js/physics/flow-grid.js`, `flow-case.js`, `flow-solver.js` | Grid, the build as a case, and the reference calculation. SI units, runs in Node. |
+| The same on the graphics card, in a worker | `assets/js/solver/flow-gpu.js`, `worker.js` | Repeats `flow-solver.js` in WebGPU shaders. Change both together. |
+| Port noise, air speed by section | `assets/js/physics/noise.js`, `port-speed.js` | Estimates from a solution, and the limits for the labels. |
+| Port shape | `assets/js/geometry/port-shape.js` | Radius, area, path, effective length and duct. Pure functions in millimetres, runs in Node. |
+| Imported mesh | `assets/js/geometry/mesh.js` | Distances and crossings, with a search tree over the triangles. |
+| Mesh files | `assets/js/geometry/mesh-file.js`, `assets/js/view/mesh-import.js` | Reading 3MF, OBJ, GLB and STL; closed-surface check, shells and air volume; the import dialog. The first file runs in Node. |
+| Drawn drivers | `assets/js/view/speaker-model.js` | Cone and dome drivers from the entered sizes, for display only. |
+| Drawn driver, sound view, airflow replay, noise, playback panel | `assets/js/view/speaker-model.js`, `sound-view.js`, `flow-replay.js`, `noise-view.js`, `panels.js` | Drawing only. Each gets the shared tools it needs from `app.js`. |
+| Page frame | `assets/js/view/workspace.js` | Toolbar buttons, tabs, panel sizes, component tree. Sizes are kept in the browser, not in builds. |
+| Undo and redo | `assets/js/history.js` | Whole-build snapshots when an edit finishes, up to 50. The mesh is held by reference. |
+| Driver simulation on the page | `assets/js/simulation.js` | Inputs, unit conversion, charts, results. No equations beyond summaries of a sweep. |
+| State, 3D model, clearances, room | `assets/js/app.js` | Works in millimetres. |
 
 The drawn driver is for display only and affects no result. Its cone, cap, surround and frame come from one outline in `drawSpeaker`, which also makes the closed solids that slices hatch: the driver as a skin in gray, and the rest of the recess in the speaker's color. Skin thickness is illustrative.
 
 Files in `physics/` never touch the page, run in Node, and state their inputs, assumptions and limits in their header.
-A response sweep takes about 12 ms, so it runs on the page. A free-standing box adds about 0.1 s, or up to 0.7 s for one over a metre high, when its shape or the parts' positions change. Structural FEM and room solves for larger models should move to a Web Worker,
+The airflow solver runs in a Web Worker. A response sweep takes about 12 ms, so it runs on the page. A free-standing box adds about 0.1 s, or up to 0.7 s for one over a metre high, when its shape or the parts' positions change. Structural FEM and room solves for larger models should move to a Web Worker,
 with progress and cancelling. WebAssembly or a server is not justified by any current calculation.
 
 ## Audit of the original program
@@ -35,16 +45,16 @@ Baseline: 66 tests, all passing, before any change.
 
 | Feature | Decision | Reason |
 |---|---|---|
-| 3D cabinet, ports, slicing, picking, STL import | Retain | Tested and working. |
+| 3D cabinet, ports, slicing, picking, mesh import | Retain | Tested and working. |
 | Net volume, clearances, port overlap | Retain | Geometry based. Sampled, so narrow collisions can be missed; the page says so. |
-| Tuning, effective length, length solver | Corrected | Flared ports were tuned too high: the bore was summed in flat slices, which leaves out the air's sideways motion. Straight ports are unchanged. Still a fixed 343 m/s; the response workspace uses the entered air, so tunings differ by about 0.3%. |
-| Port air speed | Extend | Assumes full excursion at tuning, which overstates it. The response workspace now predicts it from driver data. |
+| Tuning, effective length, length solver | Corrected | Flared ports were tuned too high: the bore was summed in flat slices, which leaves out the air's sideways motion. Straight ports are unchanged. Now uses the entered air instead of 343 m/s, and the same air mass as the response model. |
+| Port air speed | Corrected | Took the port to move as much air as the cone at full travel. With driver data it is now the highest speed of the sweep; without, the old figure remains, labelled as a rough estimate. It is no upper limit: near the tuning the port moves more air than the cone. The example driver, played until its travel is used up above the tuning, gives 32 m/s where this figure says 9.6. |
 | Room modes, boundary gain, decay | Retain | Documented and tested. |
-| Airflow and sound views | Extend | Simplified flow and wave models, labelled as such. Not CFD. The airflow view now has walls that turn the air and fine turbulence, see below. |
+| Sound view | Extend | Simplified wave model, labelled as such. |
+| Airflow view | Replaced | It was built from formulas and predicted nothing. The view now replays a flow calculation, see [below](#airflow-solution). |
 | Build files | Extend | Same format and version. New data is optional, so old files load; older copies of the program ignore it. |
 
-Known debt: `app.js` holds state, geometry, solvers, drawing and page code in one closure. Split it only where a new feature needs the piece,
-geometry first. The room mode solver runs on the page and pauses it after an edit.
+Known debt: `app.js` still holds state, room solvers, drawing and page code in one closure. Split it only where a new feature needs the piece. The room mode solver runs on the page and pauses it after an edit.
 
 ## Models and status
 
@@ -58,9 +68,12 @@ impedance peaks and the level of three drivers, two of them in closed boxes, hav
 | Sealed, vented, passive radiator, infinite baffle | Lumped box with QL, QA, QP; ports as below | Yes | Box and cone under about a quarter wavelength |
 | Port | Transmission line with boundary-layer losses | Yes | Plane waves, smooth walls, low air speed |
 | Air mass in a flare | Second-order potential flow, levelled off with one fitted constant | Yes | Round flares. A rectangular flare is treated as a round one of equal area |
+| Rounded port end | A quarter ellipse on every side; the flare factor along it, and 0.05 mouth radii more at a free end | Yes, separate potential-flow solutions | Curves of 0.05 to 1 bore radii. Round ports; a rectangular one counts as a round one of equal area |
 | Free-standing box | Boundary elements over the rigid outside, by reciprocity | Yes, a separate time-domain solution | On the front axis, far away, to 1 kHz |
 | Cabinet panels | Thin isotropic plate, edges turning or rigid | Yes, exact and finite-difference solutions | Lowest resonance, spans over ten thicknesses, no cutouts |
 | Port flow numbers | Mach, Reynolds, stroke | Definitions only | Diagnostics, not noise prediction |
+| Airflow | Unsteady flow on a grid, with compression | Yes, see [below](#airflow-solution). Never compared with a measured port | One frequency and drive at a time |
+| Port noise | Published laws for steady flow leaving a pipe, applied to the airflow | Laws against the published points only | An estimate, ±12 dB. See [below](#port-noise) |
 
 The theory checks are in `tests/Physics.validation.test.cjs`, written separately from the code they check. Largest differences found:
 vented box with all losses against a nodal solve 0.12%; port wall attenuation against the exact Bessel solution 1.3% at 20 Hz in a 40 mm port;
@@ -72,39 +85,109 @@ The free-standing box was checked with a finite-difference time-domain solver th
 exact series for a rigid sphere: within 0.3 dB for an ordinary cabinet, front and back, 0.45 dB near its corners. Larger boxes are less exact, see the page notes.
 The finite-element runs were done once and are not part of the test files. Flares ending free inside the box were not covered by them.
 
-### Airflow view
+**Rounded ends.** A separate axisymmetric finite-volume solver (three grids, extrapolated, repeatable within about 0.01 radii) gave the end correction of 29 ends. It finds 0.8215 radii for a plain flush pipe, where 0.8217 is known.
+- Flush ends, five curves: the flare factor alone is within 0.02 mouth radii.
+- Free ends, 18 curves with walls of 0.05 to 0.4 bore radii: without a term the program reads low by 0.02 to 0.09 mouth radii, over the limit of 0.06 set for this check. A constant 0.05 mouth radii, coming in over the first 0.05 bore radii of width, brings all of them within 0.045. That figure is part of the error label.
+- Plain free ends keep the value for a very thin wall, 0.6133. The same solver finds 0.64, 0.65, 0.68 and 0.70 radii for walls of 0.05, 0.1, 0.2 and 0.4, so a thick plain wall tunes slightly lower than shown. This is unchanged from before and inside the ±12% on effective length.
+- The values are constants in `tests/RoundedEnds.test.cjs`; the solver itself is not part of the repository.
 
-It only draws; no result on the page depends on it. The flow at any point is the sum of these parts:
+### Error labels
 
-| Part | Method | Checked | Limits |
+Every calculated result that can be off carries a label such as ±6% or +0.5 / −5 dB: how far the true value may lie from the one shown. It also says what the figure rests on: Measured, Checked, Estimated, or
+Inputs only ("at least"). Exact results have none; they are listed in [FEATURES.md](FEATURES.md).
+
+- **Model part:** the largest difference in the comparisons [below](#compared-with-published-measurements), or our stated judgement. Never narrower without new evidence. A model that reads high has the larger figure on the minus side.
+- **Input part:** each entry is moved by its tolerance and the calculation repeated: dimensions once, because the effect is proportional; driver values both ways, one independent value at a time, with the dependent ones solved again.
+  Tolerances are entered under Physics. The starting values are assumptions: 0.5 mm, volume 2%, driver values 10% (5% for own measurements), Vas 20%, panel material 10%.
+- **Together:** root sum of squares, each side by itself. There are too few comparisons to call it a confidence level.
+- **Results of the airflow solution:** the model part, and the same input part as the air speed without it. Bass is worked out again with the port flow moved by its error, because port and cone partly cancel below the tuning.
+- **Cost:** about 80 ms after an edit with driver data. Nothing is repeated while a slider moves. A free-standing solve is kept while driver values vary, so a change of cone area leaves out its small effect on diffraction.
+- **Limits:** correlated errors, such as one scale error in all driver values, are not followed. The temperature, pressure, humidity and voltage entered count as exact.
+
+Cone size is entered once: with Sd, the speakers that drive the port use 2√(Sd/π). A saved cone size that differs by over 2% is kept in the file and named on the page. Travel comes from the calculation at the entered voltage when driver data are complete.
+
+### Airflow solution
+
+The air in the box, in the ports and around them, calculated on a grid until it repeats from cycle to cycle, then replayed. Nothing in the replay is decoration: tracers and slices use the calculated speeds only.
+
+| Part | Method |
+|---|---|
+| Equations | Unsteady flow of air at constant density, with the compression of the air kept in the pressure equation. Box pressure, port flow and tuning come out of it; only the cone movement is given |
+| Grid | Cells along three axes, even across the ports and their mouths, growing by 7% of the distance outside. Curved walls cut cells: the open shares of faces and volumes are kept, and small pieces move together with a neighbor |
+| Accuracy | Second order in time (backward differences) and space (Koren limiter) |
+| Turbulence | WALE eddy viscosity for what is smaller than the grid. The transposed part of the stress is left out |
+| Walls | The laminar oscillating layer in closed form where the cells are thicker than it, or the Werner and Wengle law where that gives more friction |
+| Pressure | Red–black relaxation with Chebyshev acceleration to a leftover of 10⁻⁴ of the largest cell flow. Compression makes the equation easy enough that multigrid was not needed (about 15 sweeps a step) |
+| Outside | Open to eight mouth diameters from the ports and one and a half cone diameters from the cones. Room walls and obstructions within that count |
+| Start | The first two cycles are driven so that a simple model would reach its steady swing at once. At least four cycles, then until the port flow changes by under 1% per cycle, ten at most. What it settles at does not depend on the simple model |
+| Where | `physics/flow-grid.js`, `flow-case.js` (the build as a case), `flow-solver.js` (reference in plain JavaScript, also without WebGPU), `solver/flow-gpu.js` (the same in shaders), `solver/worker.js`, `view/flow-replay.js` |
+
+An imported enclosure is solved from its closed surface: with an outer and an inner shell as they are, with a single outer shell with the entered wall thickness. If the air space found differs by over 15% from the volume in use, it says so instead of calculating.
+
+**Checks.** Tolerances were set before running.
+
+| Check | Result |
+|---|---|
+| Oscillating flow in a tube against Womersley's solution | Womersley numbers 20, 40 and 100 (R√(ω/ν)) with 10 to 12 cells across: wall loss +5.0%, −0.2% and −1.6%, flow within 0.3%. The default port at 37 Hz has 80. The first is just inside the tolerance of 5% |
+| Decaying Taylor–Green vortex | Order 1.8 or better in space, 2 in time |
+| Closed box with a piston | Exact pressure |
+| Box and port at small amplitude against `port.js` | Tuning −2% at 6 cells across the bore, −1.2% at 8; damping within 15% |
+| Mass: cones, ports, leak and stored air | Balance in every step to the stated leftover |
+| Cylinder at Reynolds number 20, published benchmark | Drag −4.0%, pressure difference −3.2% at 10 cells across the cylinder; +0.5% and +1.2% at 20. The pressure is solved to 10⁻⁶ here |
+| Port turned left against down; mirror halves | Same |
+| Graphics card against the reference | Within 10⁻⁴ in port flow and pressure. Repeated at the first run on every card; one that differs by over 0.1% is not used |
+
+Default port at 37 Hz and about 21 m/s, on a Radeon RX 5700 XT:
+
+| | Cells across | Cells | Steps a cycle | Time | Port air | Loss resistance | Mass reactance | Fastest air |
+|---|---|---|---|---|---|---|---|---|
+| Draft | 10 | 1.13 M | 864 | 105 s | 20.96 m/s | 4161 | 25738 Pa·s/m³ | 23.8 m/s |
+| Standard | 16 | 2.31 M | 1344 | 261 s | 20.40 m/s | 3807 | 25131 | 23.4 m/s |
+| Fine | 25 | 4.67 M | 2112 | 801 s | 19.92 m/s | 3500 | 24568 | 23.7 m/s |
+
+Draft and Standard settled in 7 and 8 cycles. Fine still changed by 2% in the ninth. The same runs with cut cells sampled at 6 instead of 8 points a side gave 20.98, 20.43 and 20.20 m/s, with 25.0 m/s for the fastest air at Fine: at Fine, two runs can differ by 1.5% because the flow never repeats exactly.
+An order of convergence therefore cannot be stated. A straight line through Draft and Fine ends at 19.2 m/s, so Draft reads 5 to 9% high. The loss falls by 16% from Draft to Fine and may fall further. Maximum (40 cells across, 10.2 M) was only started: 107 ms a step, so about 40 minutes for seven cycles.
+These runs, the comparison of card and processor and the ports below need a graphics card and are not part of the test files.
+
+An early run had air at 78 m/s in a port with 25 m/s: narrow slits left beside curved walls. Faces under 5% open now move with a neighbor, and first with one between the same two air spaces.
+
+Not exact: fine turbulence, the transition to turbulence, and where air leaves a smooth curve. The flow in a fast port is never exactly periodic, so two runs may differ by the change shown on the page. Nothing was compared with a measured port.
+
+**Losses in the graphs.** The part of the box pressure in step with the port flow, less the still-air loss of `port.js`, gives a loss factor K in Δp = ½ρK|u|u. For a sine this is a resistance 4ρKQ/(3πS²). `box.js` repeats each frequency until flow and loss agree. The change in air mass is left out. Exact only at the solved frequency and drive; dashed beyond half an octave.
+
+**What it replaced.** Until stage 11 the page had a real-time airflow view built from formulas: pistons, vortex rings, wall layers and random eddies. It looked plausible but predicted nothing, and its speed control changed how the drawn air moved. Two airflow views could also have disagreed. It is in the history of the repository up to commit 35ac0d8.
+
+### Port noise
+
+An estimate from the airflow solution, never compared with a measured port. Its own error is put at ±10 dB, our judgement; with the effect of 20% in speed, 60·log(1.2) = 4.8 dB, the label reads ±12 dB or more: errors of the entries are added to that of the speed.
+
+| Part | How |
+|---|---|
+| Separated air | Where the fastest air in the port is faster than the average there, the difference is taken as lost: W = k Δp³D²/(ρ²c³) with Δp = ½ρ(fastest − average)², with the spectrum of Gordon's figure 11, whose sum gives his k = 2.5 × 10⁻⁴. In the range shown for a 41 mm port the bands add up to about 4 dB less |
+| Edge the air leaves by | W = ρD²(A U⁶/c³ + B U⁸/c⁵), A = 6.4 × 10⁻⁶ and B = 2 × 10⁻⁵ read from Gordon's figure 4, within 2.5 dB of its points. The paper gives no spectrum for it, so the same shape is used |
+| Cycle | Power, not speed, is averaged over 48 moments |
+| Port resonances | Radiation from each end through `port.js`, against an endless pipe of the same bore. Inside the box the end is treated as open to free space |
+| Range | 100 Hz to the first cross mode of the bore, 1.84c/(2πa), about 5 kHz for 41 mm |
+| Level | At 1 m, for a large wall or free-standing as chosen for the response |
+
+Used outside its range: Gordon measured steady flow at 50 to 300 m/s in a 2-inch pipe. Port flow is slower and reverses. Turbulence calculated by the solver is not used, only the highest local speeds. Over the range shown the noise grows with about the 7th power of the speed. The gain of the inside end leaves out that a flush outside end radiates into half a space, up to 3 dB.
+
+**Compared with published ports.** Bezzola measured five ports of 180 mm in one box. Each was solved at 40 Hz (Draft) and scaled to the same flow, 0.05 m³/s:
+
+| Port, bore / mouth in mm | Fastest air, at 20 to 38 m/s in the bore | dB(A) at 1 m, same flow | In the paper, played for equal noise |
 |---|---|---|---|
-| What drives it | The cones move at their entered excursion, from rest. Port air is a damped mass on the spring of the box air, pushed only by its pressure; the same equation as the sound view | Exact steady answer in size and phase at three frequencies | Damping set so that port and cone flow are equal at the tuning, as in the air speed estimate. Not the driver's real response, which the Response workspace calculates |
-| Port mouths and driver backs | Closed-form potential flow of a piston | Exact axis solution, numerical integration | One speed across each mouth |
-| Vortex rings | Slug model; each ring moves by its own speed, the other rings of its mouth, the port flow and the walls. Its energy is at most what the stroke supplied | Thin-ring formula, jet formation criterion, energy balance of one stroke; momentum of the jet stays at or below what the port supplies at five mouth sizes | Coaxial with the port until a wall moves them; no tilt |
-| Walls, ports, recesses, furniture | Potential flow on a grid of about 9,000 cells cancels the flow through every surface | Mirror-image solution; under 3% of the flow through the cabinet walls is left, 7% at the plane of its back | Surfaces at an angle to the grid become steps of one cell (about 12 mm inside, 10 to 40 mm outside), others move to the nearest cell. Thinner objects count as one cell thick. Up to 16% of the port flow still passes the face of an object close ahead |
-| Air next to a surface | Stokes' laminar layer, or a turbulent layer above a layer Reynolds number of 550 | Laminar one satisfies the equation of motion | Turbulent one uses fits quoted from memory. Outside the ports only the slowing is included, not the lead in time |
-| Eddies | 24 random plane waves with the k^(−5/3) spectrum down to 1/32 of the largest, as the curl of a potential that vanishes at surfaces | Strength, incompressibility, two-thirds law, no flow through walls | Examples with realistic statistics, not a prediction |
-| Strength of the eddies | Receives the energy the rings lose, also through the port; decays at ½u³/L and spreads with the matching eddy viscosity | Energy passed on exactly; decay against its equation | Rings lose strength over eight mouth radii of their own travel and break up at 1/e of it, or at twice their width against a wall, **our own rough allowance** |
+| 69 straight, sharp | 1.7 × average | 27.1 | at least 10 dB lower |
+| 69 straight, edges rounded by 8.4 mm | 1.6 × | 24.2 | at least 10 dB lower |
+| 57 / 177 flared | 1.1 × | 18.0 | about 1.5 dB lower |
+| 59 / 117 flared | 1.1 × | 15.8 | loudest playback, so quietest |
+| 61 / 97 flared | 1.1 × | 12.5 | about 1.5 dB lower |
 
-Not included: air moved by the front of the cones, sound travel time inside the box, separation inside flares, eddies shed by edges and objects, and any effect of turbulence on the port flow. None of it has been compared with a measured flow.
-A full flow solver was not used: a grid the browser can step in real time would have only about five cells across a port, and would blur the jets that the formulas resolve.
-**Quality and hardware acceleration.** Both are choices for the device, kept in the browser and not in build files. Low quality is the model from before the walls and eddies were added
-(commit 2113afb), but still started by the speakers: rings fade over 16 mouth radii and walls only stop the tracers. Hardware acceleration moves the tracers on the graphics card;
-rings, eddy clouds and wall grids stay on the processor. It needs WebGL 2 with float render targets, and is off until chosen.
-Processor time per step, straight port close to a wall, 2,400 tracers, Ryzen 7 5700X and Radeon RX 5700 XT in Edge:
+Straight ports come out loudest and rounding helps, as measured. The order of the three flares is wrong by up to about 5 dB. So the page says that two designs can only be told apart by more than 6 dB, our judgement. The 10 dB for straight ports suggest that the real gap to flared ones is wider than here.
+The first pipe resonance shows as a peak in the third octaves at 800 to 1000 Hz; the paper names 950 Hz from c/2L without end corrections. Growth with drive and absolute level cannot be compared: the paper gives no air speeds and no driver data.
 
-| | Processor only | Accelerated |
-|---|---|---|
-| High | 8.5 ms | 3.0 ms |
-| Low | 3.4 ms | 0.3 ms |
-| Commit 2113afb | 8.7 ms | – |
+### Air speed by section
 
-It grows with the number of ports: High with two ports took about 18 ms in Node on the processor alone, too slow for 60 frames a second.
-Compared tracer by tracer in Edge over seven set-ups, the two calculations differ by under 0.01 mm after one step. The differences then grow, as they do in any turbulent flow.
-That comparison needs a browser and is not part of the test files. Shader notes: Direct3D's compiler crashes without a message on fixed-count loops and on returns inside loops. The first use takes about 1 s to compile.
-
-The grids take about 0.1 s after an edit and are left out while a slider moves.
-Tests: `tests/Airflow.test.cjs` and the airflow tests in `tests/PortPlacementViewer.test.cjs`.
+`physics/port-speed.js`. The average speed at the narrowest place of each section: low under 10 m/s, moderate from 10, high from 17 (5% of the speed of sound, after Small). A fresh solution can raise a section, never lower it: where the fastest air is over 1.3 times the average it counts with its own speed, and from 25 or 35 dB(A) at 1 m the section is moderate or high. The factor 1.3 and both noise limits are ours.
 
 ### Compared with published measurements
 
@@ -149,15 +232,14 @@ Run every test with `node --test tests/*.test.cjs`.
 
 Requested scope that does **not** exist yet:
 
-1. Architecture: one air model for both workspaces; geometry moved out of `app.js`; unit choice in the Geometry workspace.
+1. Architecture: unit choice for the dimensions of the model.
 2. Driver: measured response import; moving mass from an added-mass or test-box impedance curve; coil heating and power compression; nonlinear Bl(x), Cms(x), Le(x)
    from measured curves only; driver body volume and frame geometry; mixed drivers.
 3. Enclosures: bandpass and other multi-chamber boxes; isobaric; transmission lines; open baffle; itemised volume accounting
    with bracing and crossover; damping materials.
-4. Ports: elliptical and imported shapes; ports folded more than once; entrance and exit loss and compression, once a published model has been
+4. Ports: elliptical and imported shapes; ports folded more than once; entrance and exit loss without a flow calculation, once a published model has been
    checked; charts along the port; port-to-brace checks; comparison of port designs.
 5. Cabinet structure: only the lowest resonance of plain panels exists. Forced vibration, sound from panels, cutouts, plywood stiffness by direction,
    real braces and FEM do not.
-6. CFD: needs an external solver. A browser cannot run a trustworthy unsteady port simulation at useful cost; plan an export of geometry and
-   boundary conditions first.
+6. Airflow: comparison with a measured port, above all its losses at high level and its noise. Export of geometry and boundary conditions for an outside solver.
 7. Validation against more measured speakers, with a measured driver in a box of known size. This matters most for the driver-dependent results above.

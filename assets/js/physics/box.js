@@ -1,14 +1,14 @@
 /* Coupled driver, enclosure and ports at small signal. All values SI; voltage in is RMS and every output phasor is RMS unless its name says peak.
    system: { air, driver: from solveDriver, count, series, kind: 'Ported' | 'Sealed' | 'Passive radiator' | 'Infinite baffle', volume, compliance: factor on the box
    compliance for filling (1 = none), ducts, ql, qa: loss factors at the tuning (null = lossless), qp: extra port loss (null = only what the port model
-   computes), sourceResistance, radiator: from solveRadiator, for a passive radiator box, space: null for a
+   computes), losses: [{ factor: K on the speed in the narrowest place, area: there }] one per port, for high air speed (left out = none), sourceResistance, radiator: from solveRadiator, for a passive radiator box, space: null for a
    speaker flush in an infinite wall, or for a free-standing one { cone, ports: one each, rest }, functions of the wavenumber from diffraction.js }. count identical drivers share one box; series of them are in series in each parallel string.
    Assumes uniform box pressure (box dimensions well under a quarter wavelength) and a listener far away on axis. The air load
    beyond the mass in Mms, cone breakup, the acoustic coupling between cone and port, and, in an infinite wall, the path difference between cone and port are left out. */
 (function (root) {
   'use strict';
   const node = typeof module === 'object', { add, sub, mul, scale, inv, div, abs, arg } = node ? require('./complex.js') : root.SPM.complex;
-  const { electrical, mechanical } = node ? require('./driver.js') : root.SPM.driver, { portResponse, portMass, flowNumbers } = node ? require('./port.js') : root.SPM.port;
+  const { electrical, mechanical } = node ? require('./driver.js') : root.SPM.driver, { portResponse, portMass, flowNumbers, lossResistance } = node ? require('./port.js') : root.SPM.port;
   const reference = 2e-5;
   /* Low-frequency tuning, cone blocked: box compliance against the port masses in parallel, or the passive radiators on the stiffness of the box
      and their own suspension together. */
@@ -33,19 +33,30 @@
     for (const q of [ql, qa, qp]) if (q !== null && !(q > 0)) fail('Loss factors must be positive.');
     if (!(system.sourceResistance >= 0 && system.sourceResistance < Infinity)) fail('The source resistance must be zero or more.');
     if (kind === 'Ported' && !system.ducts.length) fail('A ported box needs a port.');
-    for (const d of system.ducts) if (!d.segments.length || !(d.outerEnd >= 0 && d.innerEnd >= 0) || !d.segments.every(s => s.length >= 0 && s.length < Infinity && s.area > 0 && s.perimeter > 0)) fail('Port lengths must be zero or more, and port sizes positive.');
+    if (system.ducts.some(d => !d.segments.length)) fail('A port needs some length: give it a straight part or a flare.');
+    for (const d of system.ducts) if ( !(d.outerEnd >= 0 && d.innerEnd >= 0) || !d.segments.every(s => s.length >= 0 && s.length < Infinity && s.area > 0 && s.perimeter > 0)) fail('Port lengths must be zero or more, and port sizes positive.');
   }
   /* The response at one frequency (Hz) and RMS voltage across the whole driver group and source resistance. */
   function respond(system, f, voltage) {
+    if (system.kind !== 'Ported' || !system.losses?.some(l => l.factor > 0)) return linear(system, f, voltage, []);
+    // The loss grows with the flow it slows down: repeated until both agree. The middle of old and new, by ratio, keeps it from jumping to and fro.
+    let more = system.losses.map(() => 0), r = null, off = Infinity;
+    for (let i = 0; i < 80 && off > 1e-7; i++) {
+      r = linear(system, f, voltage, more); const next = system.losses.map((l, k) => lossResistance(l.factor, l.area, Math.SQRT2 * abs(r.portFlows[k].inner), system.air));
+      off = Math.max(...next.map((x, k) => x ? Math.abs(more[k] / x - 1) : 0)); more = next.map((x, k) => more[k] && x ? Math.sqrt(more[k] * x) : x);
+    }
+    return { ...r, settled: off <= 1e-7 };
+  }
+  function linear(system, f, voltage, more) {
     const { air, driver: d, count, series, kind } = system, w = 2 * Math.PI * f, rho = air.density, parallel = count / series;
     let box = [0, 0], boxFlow = [1, 0], ports = [], leak = [0, 0], passive = null;
     if (kind !== 'Infinite baffle') {
       const C = system.volume * system.compliance / (rho * air.speed ** 2), w0 = 2 * Math.PI * system.reference;
       // Absorption is a resistance in series with the compliance, leakage one across the box.
       const spring = [system.qa === null ? 0 : 1 / (w0 * C * system.qa), -1 / (w * C)]; leak = [system.ql === null ? 0 : w0 * C / system.ql, 0];
-      if (kind === 'Ported') ports = system.ducts.map(duct => {
-        const r = portResponse(duct, w, air); if (system.qp === null) return { ...r, seen: r.impedance, extra: 0 };
-        const extra = w0 * portMass(duct, air) / system.qp; return { ...r, seen: add(r.impedance, [extra, 0]), extra };
+      if (kind === 'Ported') ports = system.ducts.map((duct, i) => {
+        const r = portResponse(duct, w, air); if (system.qp === null && !more[i]) return { ...r, seen: r.impedance, extra: 0 };
+        const extra = (system.qp === null ? 0 : w0 * portMass(duct, air) / system.qp) + (more[i] || 0); return { ...r, seen: add(r.impedance, [extra, 0]), extra };
       });
       if (kind === 'Passive radiator') passive = scale(inv(mechanical(system.radiator, w)), system.radiator.count * system.radiator.sd ** 2); // admittance of all of them
       box = inv(add(inv(spring), leak, passive ?? [0, 0], ...ports.map(p => inv(p.seen))));
@@ -73,13 +84,13 @@
     let best = { speed: 0, segment: 0 };
     duct.segments.forEach((s, i) => { const v = Math.SQRT2 * Math.max(abs(along[i]), abs(along[i + 1])) / s.area; if (v > best.speed) best = { speed: v, segment: i }; }); return best;
   }
-  /* Sweep over log-spaced frequencies. Group delay is the slope of the response's phase, by a narrow central difference on the complex ratio. */
-  function sweep(input, { from = 10, to = 1000, points = 240, voltage = 2.83 } = {}) {
+  /* Sweep over log-spaced frequencies. Group delay is the slope of the response's phase, by a narrow central difference on the complex ratio; quick leaves it out. */
+  function sweep(input, { from = 10, to = 1000, points = 240, voltage = 2.83, quick = false } = {}) {
     check(input); const fb = tuning(input), system = { ...input, reference: fb ?? (input.kind === 'Sealed' ? closedBox(input).fc : input.driver.fs) };
     const rows = Array.from({ length: points }, (_, i) => {
-      const f = from * (to / from) ** (i / (points - 1)), r = respond(system, f, voltage), step = 1e-4, up = respond(system, f * (1 + step), voltage).far, down = respond(system, f * (1 - step), voltage).far;
+      const f = from * (to / from) ** (i / (points - 1)), r = respond(system, f, voltage), step = 1e-4;
       const flows = r.portFlows.map((p, k) => { const { speed, segment } = fastest(system.ducts[k], p.along), s = system.ducts[k].segments[segment]; return flowNumbers(speed, r.w, s.area, s.perimeter, system.air); });
-      return { ...r, delay: -arg(div(up, down)) / (2 * step * r.w), flows };
+      return { ...r, delay: quick ? NaN : -arg(div(respond(system, f * (1 + step), voltage).far, respond(system, f * (1 - step), voltage).far)) / (2 * step * r.w), flows };
     });
     return { rows, fb, closed: input.kind === 'Sealed' ? closedBox(input) : null, system, voltage };
   }

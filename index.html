@@ -27,83 +27,75 @@
   <noscript>You need to enable JavaScript to run this app.</noscript>
   <header class="topbar">
     <h1>Speaker Modeler</h1>
-    <nav id="workspaces" class="buttons" aria-label="Workspace"></nav>
-    <div id="headline" class="headline"></div>
-    <div id="theme" class="buttons" role="group" aria-label="Color theme"></div>
-    <div id="files" class="buttons"></div>
+    <div id="files" class="buttons" role="group" aria-label="File and history"></div>
+    <div id="playback" class="buttons playback" role="group" aria-label="Playback of the view"></div>
+    <div id="tools" class="tools">
+      <div id="views" class="buttons" role="group" aria-label="Views"></div>
+      <div id="theme" class="buttons" role="group" aria-label="Color theme"></div>
+    </div>
+    <div id="panels" class="buttons" role="group" aria-label="Panels"></div>
+    <button id="moreTools" type="button" class="icon" title="More tools" aria-label="More tools" aria-expanded="false"
+      aria-controls="tools"></button>
   </header>
-  <main class="app" id="workGeometry">
-    <aside class="panel">
-      <h2>Inputs</h2>
+  <main class="app" id="app">
+    <aside class="panel left" aria-label="Inputs">
+      <div id="tabs" class="tabs" role="tablist" aria-label="Inputs"></div>
+      <div id="tabComponents" role="tabpanel" aria-label="Components">
+        <nav id="tree" class="tree" aria-label="Components"></nav>
+        <div id="partCabinet">
       <details open>
-        <summary>Port Length Calculator</summary>
-        <div class="section" id="length"></div>
-      </details>
-      <details open>
-        <summary>Cabinet and View</summary>
+        <summary>Cabinet and view</summary>
         <div class="section" id="cabinet"></div>
       </details>
-      <details>
-        <summary>Speaker Input</summary>
+        </div>
+        <div id="partSpeaker" hidden>
+      <details open>
+        <summary>Speaker</summary>
         <div class="section" id="speakers"></div>
       </details>
-      <details>
-        <summary>Item Position</summary>
-        <div class="section" id="position"></div>
-      </details>
-      <details>
-        <summary>Ports</summary>
+        </div>
+        <div id="partPort" hidden>
+      <details open>
+        <summary>Port shape</summary>
         <div class="section" id="geometry"></div>
       </details>
+        </div>
+        <div id="partPosition" hidden>
       <details>
-        <summary>Slice Planes</summary>
-        <div class="section" id="slices"></div>
+        <summary>Position</summary>
+        <div class="section" id="position"></div>
       </details>
+        </div>
+        <div id="partLength" hidden>
       <details>
-        <summary>Additional Areas</summary>
+        <summary>Port length calculator</summary>
+        <div class="section" id="length"></div>
+      </details>
+        </div>
+        <div id="partAreas" hidden>
+      <details open>
+        <summary>Additional area</summary>
         <div class="section" id="areas"></div>
       </details>
+        </div>
+        <div id="partRoom" hidden>
       <details open>
         <summary>Room</summary>
         <div class="section" id="room"></div>
       </details>
-    </aside>
-    <section class="stage"><canvas id="c" aria-label="Interactive enclosure model"></canvas>
-      <div id="gapLabels" class="gap-labels"></div>
-      <div id="views" class="views buttons"></div>
-      <p id="message" class="message" role="status"></p>
-      <div class="stage-foot">
-        <div id="flowLegend" class="flow-legend" hidden></div>
-        <div id="soundLegend" class="flow-legend" hidden></div>
-        <p class="hint note" id="hint">Drag to orbit · right-drag to pan · scroll to zoom · arrows nudge selection</p>
+        </div>
+        <div id="partSlices" hidden>
+      <details open>
+        <summary>Slice planes</summary>
+        <div class="section" id="slices"></div>
+      </details>
+        </div>
       </div>
-    </section>
-    <aside class="panel">
-      <h2>Calculations</h2>
-      <details open>
-        <summary>Tuning and other calculations</summary>
-        <div class="section" id="tuning"></div>
-      </details>
-      <details open>
-        <summary>Clearances</summary>
-        <div class="section" id="clearances"></div>
-      </details>
-      <details open>
-        <summary>Air velocity</summary>
-        <div class="section" id="velocity"></div>
-      </details>
-      <details open id="roomResults" hidden>
-        <summary>Room</summary>
-        <div class="section" id="roomOut"></div>
-      </details>
-    </aside>
-  </main>
-  <main class="app" id="workResponse" hidden>
-    <aside class="panel">
-      <div class="panel-head">
-        <h2>Inputs</h2>
-        <div id="simMode" class="buttons" role="group" aria-label="Level of detail"></div>
-      </div>
+      <div id="tabPhysics" role="tabpanel" aria-label="Physics" hidden>
+        <div class="panel-head">
+          <span class="note">Fields shown</span>
+          <div id="simMode" class="buttons" role="group" aria-label="Level of detail"></div>
+        </div>
       <details open>
         <summary>Driver</summary>
         <div class="section" id="simDriver"></div>
@@ -117,21 +109,41 @@
         <summary>Drive level</summary>
         <div class="section" id="simDrive"></div>
       </details>
-      <details>
+      <details open>
         <summary>Air</summary>
         <div class="section" id="simAir"></div>
+      </details>
+      <details>
+        <summary>Input tolerances</summary>
+        <div class="section" id="simTolerance"></div>
       </details>
       <details>
         <summary>Cabinet panels</summary>
         <div class="section" id="simPanel"></div>
         <div class="section" id="simPanelOut"></div>
       </details>
+      </div>
     </aside>
-    <section class="panel sim-stage" aria-label="Response charts">
+    <div id="divideLeft" class="divider upright" role="separator" aria-orientation="vertical" aria-label="Width of the inputs panel" tabindex="0"></div>
+    <section class="stage"><canvas id="c" aria-label="Interactive enclosure model"></canvas>
+      <div id="gapLabels" class="gap-labels"></div>
+      <div id="sectionLabels" class="gap-labels"></div>
+      <div class="stage-foot">
+        <div id="flowLegend" class="flow-legend" hidden></div>
+        <div id="soundLegend" class="flow-legend" hidden></div>
+        <p class="hint note" id="hint">Drag to orbit · right-drag to pan · scroll to zoom · arrows nudge selection</p>
+      </div>
+    </section>
+    <div id="divideGraphs" class="divider" role="separator" aria-label="Size of the graphs" tabindex="0"></div>
+    <section class="panel graphs" aria-label="Graphs">
+      <div class="graph-head">
+        <h2>Graphs</h2>
+        <div id="chartPicks" class="chart-picks" role="group" aria-label="Graphs shown"></div>
+        <div id="graphPlace" class="buttons" role="group" aria-label="Place of the graphs"></div>
+      </div>
       <div id="simEmpty" class="sim-empty">
-        <h2>Simulate the driver in this box</h2>
-        <p>Enter the driver's Thiele/Small values on the left to see its response, excursion, port air speed and
-          impedance in the enclosure you modelled.</p>
+        <p>Enter the driver's Thiele/Small values under Physics to see its response, excursion, port air speed and
+          impedance in this enclosure.</p>
         <p id="simEmptyText" class="note" role="status"></p>
         <button id="simExample" type="button" class="active">Try an example driver</button>
       </div>
@@ -139,21 +151,56 @@
         <div id="simCharts" class="sim-charts"></div>
       </div>
     </section>
-    <aside class="panel">
-      <h2>Results</h2>
+    <div id="divideRight" class="divider upright" role="separator" aria-orientation="vertical" aria-label="Width of the results panel" tabindex="0"></div>
+    <aside class="panel right" aria-label="Results">
+      <div id="headline" class="headline"></div>
       <details open>
-        <summary>Predicted performance</summary>
-        <div class="section" id="simResults"></div>
+        <summary>Tuning and other calculations</summary>
+        <div class="section" id="tuning"></div>
       </details>
       <details open>
+        <summary>Clearances</summary>
+        <div class="section" id="clearances"></div>
+      </details>
+      <details open>
+        <summary>Air velocity</summary>
+        <div class="section" id="velocity"></div>
+      </details>
+      <details open id="flowResults">
+        <summary>Airflow solution</summary>
+        <div class="section" id="flowOut"></div>
+      </details>
+      <details open id="noiseResults" hidden>
+        <summary>Port noise</summary>
+        <div class="section" id="noiseOut"></div>
+      </details>
+      <details open id="roomResults" hidden>
+        <summary>Room</summary>
+        <div class="section" id="roomOut"></div>
+      </details>
+      <details open>
+        <summary>Predicted performance</summary>
+        <div class="section" id="simResults"></div><div class="section" id="simSolved"></div>
+      </details>
+      <details>
         <summary>Model and confidence</summary>
         <div class="section" id="simModel"></div>
       </details>
     </aside>
   </main>
+  <dialog id="meshDialog" class="dialog"></dialog>
+  <div id="errorTip" class="error-tip" role="tooltip" hidden></div>
+  <footer class="statusbar">
+    <p id="message" class="message" role="status"></p>
+    <p id="solverStatus" class="note"></p>
+  </footer>
   <script src="assets/vendor/three/three.min.js"></script>
   <script src="assets/vendor/three/OrbitControls.js"></script>
   <script src="assets/vendor/three/STLLoader.js"></script>
+  <script src="assets/vendor/three/OBJLoader.js"></script>
+  <script src="assets/vendor/three/GLTFLoader.js"></script>
+  <script src="assets/vendor/three/fflate.min.js"></script>
+  <script src="assets/vendor/three/3MFLoader.js"></script>
   <script src="assets/js/physics/units.js"></script>
   <script src="assets/js/physics/air.js"></script>
   <script src="assets/js/physics/complex.js"></script>
@@ -163,8 +210,23 @@
   <script src="assets/js/physics/diffraction.js"></script>
   <script src="assets/js/physics/box.js"></script>
   <script src="assets/js/physics/panel.js"></script>
-  <script src="assets/js/physics/airflow.js"></script>
-  <script src="assets/js/airflow-gpu.js"></script>
+  <script src="assets/js/physics/uncertainty.js"></script>
+  <script src="assets/js/geometry/port-shape.js"></script>
+  <script src="assets/js/physics/noise.js"></script>
+  <script src="assets/js/physics/port-speed.js"></script>
+  <script src="assets/js/physics/flow-grid.js"></script>
+  <script src="assets/js/geometry/mesh-file.js"></script>
+  <script src="assets/js/physics/flow-case.js"></script>
+  <script src="assets/js/geometry/mesh.js"></script>
+  <script src="assets/js/view/mesh-import.js"></script>
+  <script src="assets/js/view/error-label.js"></script>
+  <script src="assets/js/view/panels.js"></script>
+  <script src="assets/js/view/speaker-model.js"></script>
+  <script src="assets/js/view/sound-view.js"></script>
+  <script src="assets/js/view/flow-replay.js"></script>
+  <script src="assets/js/view/noise-view.js"></script>
+  <script src="assets/js/history.js"></script>
+  <script src="assets/js/view/workspace.js"></script>
   <script src="assets/js/simulation.js"></script>
   <script src="assets/js/app.js"></script>
 </body>
