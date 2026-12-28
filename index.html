@@ -78,6 +78,12 @@
         <div class="section" id="areas"></div>
       </details>
         </div>
+        <div id="partDamping" hidden>
+      <details open>
+        <summary>Damping material</summary>
+        <div class="section" id="damping"></div>
+      </details>
+        </div>
         <div id="partRoom" hidden>
       <details open>
         <summary>Room</summary>
@@ -98,6 +104,7 @@
         </div>
       <details open>
         <summary>Driver</summary>
+        <div class="section" id="simSpeaker"></div>
         <div class="section" id="simDriver"></div>
         <div class="section" id="simFit" hidden></div>
       </details>
@@ -128,6 +135,7 @@
     <section class="stage"><canvas id="c" aria-label="Interactive enclosure model"></canvas>
       <div id="gapLabels" class="gap-labels"></div>
       <div id="sectionLabels" class="gap-labels"></div>
+      <ul id="modelLegend" class="model-legend" aria-label="Colors on the model" hidden></ul>
       <div class="stage-foot">
         <div id="flowLegend" class="flow-legend" hidden></div>
         <div id="soundLegend" class="flow-legend" hidden></div>
@@ -138,16 +146,18 @@
     <section class="panel graphs" aria-label="Graphs">
       <div class="graph-head">
         <h2>Graphs</h2>
+        <div id="chartSpeaker" class="chart-speaker"></div>
         <div id="chartPicks" class="chart-picks" role="group" aria-label="Graphs shown"></div>
         <div id="graphPlace" class="buttons" role="group" aria-label="Place of the graphs"></div>
       </div>
       <div id="simEmpty" class="sim-empty">
-        <p>Enter the driver's Thiele/Small values under Physics to see its response, excursion, port air speed and
+        <p id="simEmptyHelp">Enter the driver's Thiele/Small values under Physics to see its response, excursion, port air speed and
           impedance in this enclosure.</p>
         <p id="simEmptyText" class="note" role="status"></p>
         <button id="simExample" type="button" class="active">Try an example driver</button>
       </div>
       <div id="simReady" hidden>
+        <p id="chartNote" class="note chart-note" hidden></p>
         <div id="simCharts" class="sim-charts"></div>
       </div>
     </section>
@@ -189,13 +199,18 @@
     </aside>
   </main>
   <dialog id="meshDialog" class="dialog"></dialog>
+  <dialog id="askDialog" class="dialog"></dialog>
   <div id="errorTip" class="error-tip" role="tooltip" hidden></div>
   <footer class="statusbar">
     <p id="message" class="message" role="status"></p>
-    <p id="solverStatus" class="note"></p>
+    <div class="solver-state">
+      <progress id="solverProgress" max="1" aria-label="Progress of the airflow calculation" hidden></progress>
+      <p id="solverStatus" class="note"></p>
+    </div>
   </footer>
   <script src="assets/vendor/three/three.min.js"></script>
   <script src="assets/vendor/three/OrbitControls.js"></script>
+  <script src="assets/vendor/three/TransformControls.js"></script>
   <script src="assets/vendor/three/STLLoader.js"></script>
   <script src="assets/vendor/three/OBJLoader.js"></script>
   <script src="assets/vendor/three/GLTFLoader.js"></script>
@@ -209,6 +224,7 @@
   <script src="assets/js/physics/port.js"></script>
   <script src="assets/js/physics/diffraction.js"></script>
   <script src="assets/js/physics/box.js"></script>
+  <script src="assets/js/physics/damping.js"></script>
   <script src="assets/js/physics/panel.js"></script>
   <script src="assets/js/physics/uncertainty.js"></script>
   <script src="assets/js/geometry/port-shape.js"></script>
@@ -221,6 +237,8 @@
   <script src="assets/js/view/mesh-import.js"></script>
   <script src="assets/js/view/error-label.js"></script>
   <script src="assets/js/view/panels.js"></script>
+  <script src="assets/js/view/draw-order.js"></script>
+  <script src="assets/js/view/selection.js"></script>
   <script src="assets/js/view/speaker-model.js"></script>
   <script src="assets/js/view/sound-view.js"></script>
   <script src="assets/js/view/flow-replay.js"></script>

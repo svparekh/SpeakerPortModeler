@@ -690,3 +690,41 @@ test('a published thin panel agrees within 1.3 dB from 400 Hz to 1 kHz', () => {
   const measured = [[400, 3.3, 2.9], [500, 6.2, 5.1], [600, 7.3, 6.1], [700, 9.5, 8.3], [800, 10.8, 9.8], [900, 10.2, 9.3], [1000, 9.7, 8.9]], [centre, below] = freeStanding({ w: .2, h: .34, d: .02 }, [[[0, 0, 0]], [[0, -.085, 0]]], wavenumber(1000));
   for (const [f, one, two] of measured) { within(20 * Math.log10(2 * C.of(centre(wavenumber(f))).size), one, 1.3, `centre, ${f} Hz`); within(20 * Math.log10(2 * C.of(below(wavenumber(f))).size), two, 1.3, `below, ${f} Hz`); }
 });
+
+/* Different drivers on one box and one voltage. Every single driver has its own current and velocity as unknowns; the wiring is written as mesh equations. */
+const small1 = { fs: 45, re: 3.4, qms: 3.56, qes: .57, sd: .0094, mms: .02881, le: .34e-3 }, small2 = { fs: 85, re: 5.8, qms: 2.55, qes: .662, sd: .0035, mms: .00425, le: .0948e-3 };
+function mixedSolve(sys, f, voltage) {
+  const w = 2 * PI * f, a = sys.air, Cb = sys.volume * sys.compliance / (a.density * a.speed ** 2), each = sys.groups.flatMap((g, k) => Array.from({ length: g.count / g.series }, () => ({ d: g.driver, series: g.series, k }))), n = each.length, tubes = sys.ducts, w0 = 2 * PI * box.sweep(sys, { points: 2, quick: true }).system.reference;
+  // Unknowns: string currents, velocities, source current, box pressure, port flows.
+  const size = 2 * n + 2 + tubes.length, row = terms => { const x = Array(size).fill(0); for (const [k, v] of terms) x[k] = v; return x; }, I = 2 * n, P = I + 1, own = each.map((_, j) => j), Y = new C(sys.ql === null ? 0 : w0 * Cb / sys.ql).plus(new C(1).over(new C(sys.qa === null ? 0 : 1 / (w0 * Cb * sys.qa), -1 / (w * Cb))));
+  const A = [...each.map(({ d, series }, j) => row([[I, sys.sourceResistance], [j, new C(d.re, w * d.le).times(series)], [n + j, series * d.bl]])), ...each.map(({ d }, j) => row([[j, d.bl], [n + j, new C(-d.rms, 1 / (w * d.cms) - w * d.mms)], [P, d.sd]])),
+    row([[I, -1], ...own.map(j => [j, 1])]), row([[P, Y], ...each.map(({ d, series }, j) => [n + j, series * d.sd]), ...tubes.map((_, j) => [P + 1 + j, 1])]), ...tubes.map((t, j) => { const z = port.portResponse(t, w, a).impedance; return row([[P, 1], [P + 1 + j, new C(-z[0], -z[1])]]); })];
+  const x = solve(A, [...Array(n).fill(voltage), ...Array(size - n).fill(0)]), first = sys.groups.map((_, k) => each.findIndex(e => e.k === k)); return { impedance: new C(voltage).over(x[I]), pressure: x[P], cones: first.map(j => ({ velocity: x[n + j], current: x[j] })), flow: each.reduce((sum, { d, series }, j) => sum.plus(x[n + j].times(series * d.sd)), new C(0)) };
+}
+test('different drivers in one box match a solve with every driver on its own, sealed and ported', t => {
+  const [one, two] = [small1, small2].map(d => driver.solveDriver(d, room)), base = { air: room, volume: .0145, compliance: 1, ql: 7, qa: 40, qp: null, sourceResistance: .3, radiator: null, space: null }; let worst = 0;
+  for (const more of [{ kind: 'Sealed', ducts: [] }, { kind: 'Ported', ducts: [tube(.02, .15)] }, { kind: 'Ported', ducts: [tube(.02, .15), tube(.015, .1)], qa: null }]) for (const groups of [[{ driver: one, count: 1, series: 1 }, { driver: two, count: 1, series: 1 }], [{ driver: one, count: 2, series: 2 }, { driver: two, count: 3, series: 1 }]]) for (const f of [15, 35, 50, 90, 200, 900]) {
+    const sys = { ...base, ...more, groups }, a = box.sweep(sys, { from: f, to: f * 1.001, points: 2, quick: true }).rows[0], x = mixedSolve(sys, f, 2.83); worst = Math.max(worst, offBy(a.impedance, x.impedance), offBy(a.pressure, x.pressure), offBy(a.coneFlow, x.flow), ...a.cones.flatMap((c, k) => [offBy(c.velocity, x.cones[k].velocity), offBy(c.coilCurrent, x.cones[k].current)]));
+    near(a.excursionPeak, Math.max(...x.cones.map(c => c.velocity.size)) * Math.SQRT2 / (2 * PI * f), 1e-9);
+  }
+  report(t, 'impedance, pressure, flows, every cone', worst); assert.ok(worst < 1e-9);
+});
+test('two groups of one driver are the same as two drivers of one kind, and one group as one driver', () => {
+  const one = driver.solveDriver(small1, room), rest = { air: room, volume: .0145, compliance: 1, ql: 7, qa: 40, qp: null, sourceResistance: .3, radiator: null, space: null };
+  for (const more of [{ kind: 'Ported', ducts: [tube(.02, .15)] }, { kind: 'Sealed', ducts: [] }, { kind: 'Infinite baffle', ducts: [] }]) for (const [parts, count] of [[[1, 1], 2], [[1], 1], [[2, 1], 3]]) {
+    const a = box.sweep({ ...rest, ...more, groups: parts.map(count => ({ driver: one, count, series: 1 })) }, { points: 40 }), b = box.sweep({ ...rest, ...more, driver: one, count, series: 1 }, { points: 40 }); near(a.system.reference, b.system.reference, 1e-12);
+    a.rows.forEach((r, i) => { const q = b.rows[i]; for (const k of ['spl', 'phase', 'excursionPeak', 'coilPower', 'inputPower', 'delay']) near(r[k], q[k], 1e-6, k); for (const c of r.cones) near(c.excursionPeak, q.excursionPeak, 1e-9); near(r.impedance[0], q.impedance[0], 1e-9); });
+  }
+});
+test('what single drivers do adds up to the whole, and their impedances in parallel give that of the box', () => {
+  const second = { ...driver.solveDriver({ ...data, fs: data.fs * 1.7, mms: data.mms ? data.mms * .4 : null, vas: data.vas ? data.vas * .5 : null }, room) }, one = driver.solveDriver(data, room), loss = [{ factor: 2, area: .001 }], duct = [tube(.02, .15)];
+  for (const [name, sys] of Object.entries({
+    one: system({ kind: 'Ported', ducts: duct, sourceResistance: .3 }), strings: system({ kind: 'Ported', ducts: duct, count: 4, series: 2, sourceResistance: .3, ql: 7 }), sealed: system({ count: 2, qa: 20 }),
+    mixed: system({ kind: 'Ported', ducts: duct, ql: 7, sourceResistance: .3, losses: loss, groups: [{ driver: one, count: 2, series: 1 }, { driver: second, count: 1, series: 1 }] }), placed: system({ kind: 'Ported', ducts: duct, groups: [{ driver: one, count: 1, series: 1 }, { driver: second, count: 1, series: 1 }], space: { cones: [() => [.6, .1], () => [.5, -.2]], rest: () => [.4, 0], ports: [() => [.3, .1]] } })
+  })) for (const f of [20, 45, 130, 600]) {
+    const { system: ready } = box.sweep(sys, { points: 2, quick: true }), all = box.respond(ready, f, 2.83), groups = box.groupsOf(ready), parts = groups.map((_, i) => box.respond(ready, f, 2.83, i)), sum = key => parts.reduce(([a, b], p, i) => { const z = key(p); return [a + groups[i].count * z[0], b + groups[i].count * z[1]]; }, [0, 0]), same = (a, b, what) => assert.ok(Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-6 * Math.hypot(...b), name + ' ' + f + ' ' + what);
+    same(sum(p => p.far), all.far, 'sound'); if (ready.ducts.length) same(sum(p => p.portFlow), all.portFlow, 'port'); same(sum(p => p.coneFlow), all.coneFlow, 'cones');
+    // Strings of drivers in series, all strings in parallel, behind the source resistance.
+    const y = parts.reduce(([a, b], p, i) => { const [r, x] = p.impedance, k = groups[i].count / groups[i].series ** 2 / (r * r + x * x); return [a + k * r, b - k * x]; }, [0, 0]), m = y[0] ** 2 + y[1] ** 2; same([y[0] / m + ready.sourceResistance, -y[1] / m], all.impedance, 'impedance');
+  }
+});

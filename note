@@ -1,0 +1,23 @@
+- Add a settings on the tool bar at the top. Include the hardware acceleration setting there (i cant see where it went). Fill out the toolbar too, and also add a reset option to wipe everything as if the site was just opened.
+- The save function should save everything including speaker driver data, solver data, and any files user gave the site. All that should be exported in a single file. If you need a different file type to hold all that data, you can use it. User selected files should be linked, not directly have their data copied. If the file cannot be found, tell the user so they can relocate the file/restore the link.
+- the bar on the left of items in components tab has some part of the bar not within the highlighted area.
+- The speaker models no longer look realistic after being adjusted to fit the bounding box (recess)
+- clicking on an object in the model view would select it in the 3d view and in the component tab (but dont switch to the tab it is not open).
+- clicking off the 3d model unselects the item in both the view and the component tab
+- use these values for initial values in physics cabinet panels section. elastic modulus: 2.8 GPa, density: 750 kg/m^3, poisson's ratio: 0.25. initial values are values used when the site first opens up (clean slate using our preset example for user). Add a label in the section for material type (this is MDF). Not sure if the type of material (the name) really matters for calculations, I dont think it does since the values needed are asked for.
+- move the progress bar for the airflow solver in the bottom right hand side of the screen to the right of the text.
+- The move arrows in the 3d view when an object is selected can be backwards when the view shifts and the line moves to the other side.
+- Cone area being bigger than the frame does not give any warning or error. Check for other related inputs that are also broken like this.
+- When solver is running, speed option is grayed out in toolbar but when it is, it is set at 1000x for some reason even thought thats not what was selected 
+- Ports should have a 3.5mm radius on the inside edge of the end of the flare. Change this setting so initial value is set to that.
+
+IMAGE:
+- The plane for the airflow solver is still wierdly clipping into the inside of the enclosure wall panel as seen in the pictures. NO HAVE IT BE COMPLETELY CUT THROUGH. So the plane is shown in full.
+
+NOT YET
+- In the graphs section, include graphs for impedance, spl, and filter. This means the ability to design crossover filters for the speaker should also be added.
+- Slice planes needs to be updated with the new speaker models
+
+• Request higher WebGPU adapter limits: By default, WebGPU gives you conservative minimum limits. You can inspect adapter.limits and pass requiredLimits into requestDevice() to unlock driver-supported maximums (such as multi-gigabyte buffer sizes).
+• Enable WebAssembly Memory64: Standard Wasm caps linear memory at 4 GB, whereas WebAssembly Memory64 raises the browser ceiling up to 16 GB in modern Chromium and Firefox builds (though Safari support is still catching up and 64-bit pointers add slight overhead).
+• Use Web Workers + SharedArrayBuffer: Spawn worker threads up to navigator.hardwareConcurrency to saturate all CPU cores without blocking the main UI thread.

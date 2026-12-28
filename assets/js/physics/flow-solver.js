@@ -1,25 +1,27 @@
 /* Unsteady air flow on the grid of flow-grid.js: air of constant density in the momentum equation, with its springiness kept in the pressure equation, so that the air in a box compresses and a port finds its own
    tuning. Plain version that runs in Node and without WebGPU; the shaders in solver/flow-gpu.js follow it line by line and are checked against it.
-     ∂u/∂t + ∇·(uu) = −∇p + ∇·((ν + νₜ)∇u) − wall friction,   ∇·u = −(β/c²) ∂p/∂t − λp + sources.   p is pressure over density.
+     ∂u/∂t + ∇·(uu) = −∇p + ∇·((ν + νₜ)∇u) − wall friction − (σ/ρ)u in damping material,   ∇·u = −(β/c²) ∂p/∂t − λp + sources.   p is pressure over density.
    Second order in time: backward differences over three times, with advection and friction extrapolated from the last two steps. Second order in space, limited (Koren) against overshoot. Eddy viscosity: WALE (Nicoud & Ducros 1999).
    Friction at walls is implicit. Small cut cells move with a neighbour, see flow-grid.js. */
 (function (root) {
   'use strict';
   /* air: { viscosity: kinematic, speed: of sound }. omega: angular frequency of the drive, for the layer along walls; 0 for steady flow. eddies: turn the eddy viscosity on.
-     storage(label): { beta, leak }, a factor on the springiness and the share of p that leaks per second and unit of pressure. source: { weight: Float32Array, m³/s for a drive of 1 }. force: acceleration at a time, for tests. */
+     filling: { cells: 1 where damping material lies, pull: its flow resistivity over the density of air } or null. storage(label): { beta, leak }, a factor on the springiness and the share of p that leaks per second and unit of pressure. source: { weight: Float32Array, m³/s for a drive of 1 }. force: acceleration at a time, for tests. */
   /* Pull of the wall per speed, and mass that the layer adds, both per volume of air, for a wall area over volume of g. */
   function layerOf(viscosity, omega, g) {
     if (!omega) return [2 * viscosity * g * g, 0]; const x = Math.sqrt(omega / (2 * viscosity)) / g; if (x < 1e-3) return [2 * viscosity * g * g, 2 / 3 * viscosity * g * g * x / omega]; // q = (1 + i)x over the depth
     const e = Math.exp(-x), er = 1 - e * Math.cos(x), ei = e * Math.sin(x), dr = 1 - (er + ei) / (2 * x), di = -(ei - er) / (2 * x), all = dr * dr + di * di, k = viscosity * g * g * x; return [k * (dr + di) / all, k * (dr - di) / all / omega];
   }
-  function create(grid, { air: { viscosity, speed }, dt, omega = 0, eddies = true, storage = () => ({ beta: 1, leak: 0 }), source = null, force = null }) {
+  function create(grid, { air: { viscosity, speed }, dt, omega = 0, eddies = true, storage = () => ({ beta: 1, leak: 0 }), source = null, force = null, filling = null }) {
     const { count, stride, n, area, space, volume, width, drag, host, label } = grid, three = () => [0, 1, 2].map(() => new Float32Array(count));
     let u = three(), before = three(), last = three(), p = new Float32Array(count), p1 = new Float32Array(count), p2 = new Float32Array(count), step = 0, time = 0; const now = three(), eddy = new Float32Array(count), right = new Float32Array(count), diagonal = new Float32Array(count), link = three(), stores = new Float32Array(count), leaks = new Float32Array(count);
     const inner = new Uint8Array(count), cells = [], faces = [[], [], []], [nx, ny, nz] = n, forces = new Float32Array(count), room = new Float32Array(count), rates = new Float32Array(count), held = three().map(x => x.fill(1)), yields = three().map(x => x.fill(1));
     for (let k = 1; k < nz - 1; k++) for (let j = 1; j < ny - 1; j++) for (let i = 1; i < nx - 1; i++) { const c = i + nx * (j + ny * k); inner[c] = 1; if (label[c]) cells.push(c); }
     for (let a = 0; a < 3; a++) for (let c = 0; c < count; c++) if (area[a][c] > 0) faces[a].push(c);
-    const walls = faces.map((f, a) => f.filter(c => drag[a][c] > 0)), small = faces.map((f, a) => f.filter(c => host[a][c])), hosts = small.map((f, a) => { const to = new Int32Array(count); for (const c of f) { const w = host[a][c] - 1; to[c] = c + (w & 1 ? 1 : -1) * stride[w >> 1]; } return to; });
-    const layer = walls.map((f, a) => { const out = new Float32Array(2 * count); for (const c of f) { const [pull, mass] = layerOf(viscosity, omega, drag[a][c]); out[2 * c] = pull; out[2 * c + 1] = mass; } return out; });
+    // Drag of the damping material on each face, by the share of the air on both sides that lies in it.
+    const soaked = c => filling?.cells[c] ? volume[c] : 0, fibers = faces.map((f, a) => { const out = new Float32Array(filling ? count : 0); if (filling) for (const c of f) { const m = c + stride[a], all = volume[c] + volume[m]; if (all) out[c] = filling.pull * (soaked(c) + soaked(m)) / all; } return out; });
+    const walls = faces.map((f, a) => f.filter(c => drag[a][c] > 0 || fibers[a][c] > 0)), small = faces.map((f, a) => f.filter(c => host[a][c])), hosts = small.map((f, a) => { const to = new Int32Array(count); for (const c of f) { const w = host[a][c] - 1; to[c] = c + (w & 1 ? 1 : -1) * stride[w >> 1]; } return to; });
+    const layer = walls.map((f, a) => { const out = new Float32Array(2 * count); for (const c of f) { if (!drag[a][c]) continue; const [pull, mass] = layerOf(viscosity, omega, drag[a][c]); out[2 * c] = pull; out[2 * c + 1] = mass; } return out; });
     const red = [[], []]; for (const c of cells) { const i = c % nx, j = Math.floor(c / nx) % ny, k = Math.floor(c / nx / ny); red[(i + j + k) % 2].push(c); }
     const sets = red.map(x => Int32Array.from(x)); let radius = 0;
     for (const c of cells) { const s = storage(label[c]); stores[c] = volume[c] * s.beta / speed ** 2; leaks[c] = volume[c] * s.leak; }
@@ -75,7 +77,7 @@
       for (let a = 0; a < 3; a++) {
         const [b, d] = [0, 1, 2].filter(k => k !== a), v = u[a], old = before[a], fast = (k, e) => { let sum = 0, m = 0; for (const c of [e, e - stride[k], e + stride[a], e + stride[a] - stride[k]]) if (area[k][c] > 0) { sum += 2 * u[k][c] - before[k][c]; m++; } return m ? sum / m : 0; };
         for (const c of walls[a]) {
-          const g = drag[a][c], thin = viscosity * g, here = Math.hypot(2 * v[c] - old[c], fast(b, c), fast(d, c)); let pull = layer[a][2 * c]; if (here > 69.74 * thin) pull = Math.max(pull, g * (7.20213 * thin ** (8 / 7) + .1376936 * thin ** (1 / 7) * here) ** 1.75 / here);
+          const g = drag[a][c], thin = viscosity * g, here = Math.hypot(2 * v[c] - old[c], fast(b, c), fast(d, c)); let pull = layer[a][2 * c]; if (here > 69.74 * thin) pull = Math.max(pull, g * (7.20213 * thin ** (8 / 7) + .1376936 * thin ** (1 / 7) * here) ** 1.75 / here); if (filling) pull += fibers[a][c];
           const mass = 1 + layer[a][2 * c + 1]; held[a][c] = mass / (mass + s * pull); yields[a][c] = 1 / (mass + s * pull);
         }
         for (const c of walls[a]) link[a][c] = area[a][c] * s * yields[a][c] / space[a][c];

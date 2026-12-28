@@ -1,6 +1,6 @@
 /* What the flow solver is given: air spaces, grid, moving cones, time step. Pure functions of a plain description, so that a worker can build it too. The description is in mm, everything returned in SI units.
    spec: { box: { w, h, d, t }, ports: as in a build, recesses: [{ x, h, depth, outer, radii }] cut from the front, solids: [{ lo, hi }] in the cabinet, cones: [{ x, h, front, rear: depth of the back, back: radius there, flow: peak m³/s }],
-     room: null or { w, l, h, x, y, z, turn, items: [{ lo, hi }] in room coordinates }, mesh: null or { positions: triangle corners, min, max }, volume: net m³, compliance, ql, tuning, frequency, speed: expected peak in the narrowest place m/s, cells: across the smallest bore, air, growth: of the spacing per distance }.
+     room: null or { w, l, h, x, y, z, turn, items: [{ lo, hi }] in room coordinates }, mesh: null or { positions: triangle corners, min, max }, volume: net m³, compliance, damping: left out, or { resistivity: Pa·s/m², layers: [{ lo, hi }], qa: its loss at the tuning, for the start only }, ql, tuning, frequency, speed: expected peak in the narrowest place m/s, cells: across the smallest bore, air, growth: of the spacing per distance }.
    Coordinates: x across from the middle, y up from the base, z back from the front. */
 (function (root) {
   'use strict';
@@ -60,7 +60,7 @@
       cuts[2].push(at[2]); if (!p.angle) cuts[2].push(at[2] - L); if (!p.angle) near[2].push([box.d + p.shift, box.d + p.shift + .5 * D]);
     }
     for (const c of cones) { [c.x, c.h].forEach((v, k) => { lo[k] = Math.min(lo[k], v - 3 * c.front); hi[k] = Math.max(hi[k], v + 3 * c.front); }); lo[2] = Math.min(lo[2], -3 * c.front); }
-    for (const r of recesses) cuts[2].push(r.outer, r.depth); for (const s of solids) for (let k = 0; k < 3; k++) cuts[k].push(s.lo[k], s.hi[k]);
+    for (const r of recesses) cuts[2].push(r.outer, r.depth); for (const s of [...solids, ...spec.damping?.layers ?? []]) for (let k = 0; k < 3; k++) cuts[k].push(s.lo[k], s.hi[k]);
     const open = [1, 1, 1, 1, 1, 1];
     if (spec.room) { // only as far as the room reaches; its walls and what stands in it are solid
       const { w, l, h: tall, x, y, z, turn } = spec.room, a = turn * Math.PI / 180, corners = [0, w].flatMap(X => [0, l].map(Z => { const dx = X - x, dz = Z - z; return [dx * Math.cos(a) - dz * Math.sin(a), box.d / 2 - dx * Math.sin(a) - dz * Math.cos(a)]; }));
@@ -86,7 +86,10 @@
     const c2 = air.speed ** 2, beta = spec.volume * spec.compliance / inside, leak = spec.ql ? 2 * Math.PI * spec.tuning * spec.volume * spec.compliance / (c2 * spec.ql) / inside : 0;
     // Faces between the two halves of each bore: the port flow is what passes them, outward.
     const middles = ports.map((p, i) => { const mid = shape.portLength(p) / 2e3, pick = [[], [], []], sign = [[], [], []]; for (let k = 1; k < nz - 1; k++) for (let j = 1; j < ny - 1; j++) for (let x = 1; x < nx - 1; x++) { const c = x + nx * (j + ny * k); if (label[c] !== BORE + i) continue; const idx = [x, j, k], s = scene.at(i, middle[0][x], middle[1][j], middle[2][k]); for (let a = 0; a < 3; a++) { const m = c + stride[a]; if (label[m] !== BORE + i || !area[a][c]) continue; const q = idx.slice(); q[a]++; const s2 = scene.at(i, middle[0][q[0]], middle[1][q[1]], middle[2][q[2]]); if (s < mid !== s2 < mid) { pick[a].push(c); sign[a].push(s2 < mid ? 1 : -1); } } } return { pick, sign }; });
-    return { grid, center, scene, finest, inside, weight, middles, storage: r => r === CABINET ? { beta, leak } : { beta: 1, leak: 0 }, omega: w, air: { viscosity: air.viscosity / air.density, speed: air.speed }, density: air.density, steps: stepsPerCycle(spec, finest) };
+    // Damping material fills the cells of the box whose middle lies in it: not those of ports, recesses or solids. The box pressure is that of the open air, because what drops inside the material belongs to its own losses.
+    const soaked = spec.damping && Uint8Array.from(label, (l, c) => { if (l !== CABINET) return 0; const p = [middle[0][c % nx], middle[1][Math.floor(c / nx) % ny], middle[2][Math.floor(c / nx / ny)]]; return spec.damping.layers.some(({ lo, hi }) => p.every((x, k) => x * 1e3 > lo[k] && x * 1e3 < hi[k])) ? 1 : 0; });
+    const everywhere = !soaked || !label.some((l, c) => l === CABINET && !soaked[c]), heard = c => label[c] === CABINET && (everywhere || !soaked[c]);
+    return { grid, center, scene, finest, inside, weight, middles, heard, filling: soaked ? { cells: soaked, pull: spec.damping.resistivity / air.density } : null, storage: r => r === CABINET ? { beta, leak } : { beta: 1, leak: 0 }, omega: w, air: { viscosity: air.viscosity / air.density, speed: air.speed }, density: air.density, steps: stepsPerCycle(spec, finest) };
   }
   /* A share of the finest cell per step at one and a half times the expected speed, and at least 200 steps in a cycle. */
   function stepsPerCycle({ speed, frequency }, finest) { return Math.max(200, Math.ceil(1.5 * speed / (.3 * finest * frequency))); }
@@ -94,7 +97,7 @@
      on the box air with the wall loss of port.js and a guessed loss at the mouths, reaches its steady swing at their end. Only the way there depends on that model; what the solver settles at does not. */
   const RAMP = 2, GUESS = .6; // guess: loss coefficient at the mouths, on the throat speed
   function drive(spec) {
-    const { air, frequency, ports } = spec, w = 2 * Math.PI * frequency, rho = air.density, C = spec.volume * spec.compliance / (rho * air.speed ** 2), leak = spec.ql ? 2 * Math.PI * spec.tuning * C / spec.ql : 0, q = spec.cones.reduce((sum, c) => sum + c.flow, 0);
+    const { air, frequency, ports } = spec, w = 2 * Math.PI * frequency, rho = air.density, C = spec.volume * spec.compliance / (rho * air.speed ** 2), leak = 2 * Math.PI * spec.tuning * C * ((spec.ql ? 1 / spec.ql : 0) + (spec.damping?.qa ? 1 / spec.damping.qa : 0)), q = spec.cones.reduce((sum, c) => sum + c.flow, 0);
     const ducts = ports.map(p => shape.duct(p, { flanged: p.shift <= 0 && p.shift >= -spec.box.t })), M = 1 / ducts.reduce((sum, d) => sum + 1 / portModel.portMass(d, air), 0), S = ports.reduce((sum, p) => sum + shape.throatArea(p) / 1e6, 0), R = 1 / ducts.reduce((sum, d) => { const r = portModel.portResponse(d, w, air); return sum + 1 / (r.impedance[0] - r.radiation); }, 0);
     const window = x => x < RAMP ? Math.sin(Math.PI * x / RAMP) ** 2 : 0, shaped = (x, a, b) => { const s = Math.sin(2 * Math.PI * x); return s + window(x) * (a * s + b * Math.cos(2 * Math.PI * x)); }, n = 400, h = 1 / frequency / n;
     const run = (p, U, cycles, a, b) => { for (let i = 0; i < cycles * n; i++) { U = (U + h / M * (p + h / C * (q * shaped((i + .5) / n, a, b) - U))) / (1 + h / M * (R + .5 * rho * GUESS * Math.abs(U) / S ** 2)); p = (p + h / C * (q * shaped((i + .5) / n, a, b) - U)) / (1 + h * leak / C); } return [p, U]; }; // one cycle looks like the next after the window
@@ -104,7 +107,8 @@
   }
   /* Outward flow through the middle of a bore. */
   function portFlow({ grid, middles }, u, i) { const { pick, sign } = middles[i]; let sum = 0; for (let a = 0; a < 3; a++) pick[a].forEach((c, k) => sum += sign[a][k] * grid.area[a][c] * u[a][c]); return sum; }
-  function boxPressure({ grid }, p) { let sum = 0, all = 0; for (let c = 0; c < grid.count; c++) if (grid.label[c] === CABINET) { sum += p[c] * grid.volume[c]; all += grid.volume[c]; } return sum / all; }
+  /* Mean over the box, or with damping material over the air outside it. */
+  function boxPressure({ grid, heard }, p) { let sum = 0, all = 0; for (let c = 0; c < grid.count; c++) if (heard(c)) { sum += p[c] * grid.volume[c]; all += grid.volume[c]; } return sum / all; }
   const api = { CABINET, BORE, spaces, axesOf, build, drive, stepsPerCycle, portFlow, boxPressure };
   if (node) module.exports = api; else (root.SPM ||= {}).flowCase = api;
 })(globalThis);

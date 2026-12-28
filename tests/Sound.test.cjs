@@ -24,15 +24,15 @@ test('sound energy holds in a rigid room, decays with absorption and stays out o
 });
 test('the sound view toggles from the room inputs, follows edits and keeps its controls to itself', () => {
   const a = makeApp(), room = a.document.getElementById('room'), legend = a.document.getElementById('soundLegend'), button = () => room.children.find(c => c.show); assert.equal(button(), undefined);
-  const toggle = room.children[0].children[0]; toggle.checked = true; toggle.onchange(); const saved = a.exportBuild(); solveFlow(a); assert.ok(legend.hidden && a.flow.view.running);
+  const toggle = room.children[0].children[0]; toggle.checked = true; toggle.onchange(); solveFlow(a); const saved = a.exportBuild(); assert.ok(legend.hidden && a.flow.view.running);
   button().onclick(); assert.ok(a.sound.running && !legend.hidden && !a.flow.view.on && !a.flow.view.running && a.soundSlices[0].mesh.visible && !a.soundSlices[1].mesh.visible); assert.equal(a.exportBuild(), saved);
   a.sound.last = 0; a.advanceSound(50); assert.ok(a.sound.time > 0 && a.sound.panel.readout.textContent); const { time, now } = a.sound; a.refresh(); assert.ok(a.sound.time === time && a.sound.now === now); // unrelated edits keep the waves
-  a.state.speakers[0].exc = 5; a.refresh(); assert.equal(a.sound.time, 0); a.advanceSound(100); const started = a.sound.time; assert.ok(started > 0); // a new source starts over
+  a.state.simulation.voltage = 5; a.refresh(); assert.equal(a.sound.time, 0); a.advanceSound(100); const started = a.sound.time; assert.ok(started > 0); // a new source starts over
   findButton(legend, 'Pause').onclick(); a.advanceSound(500); assert.equal(a.sound.time, started); findButton(legend, 'Step').onclick(); assert.ok(a.sound.time > started); findButton(legend, 'Play').onclick();
   const pitch = legend.children[1].children.at(-1).children[1].children[1].children[2]; pitch.value = '90'; pitch.oninput(); assert.ok(a.sound.frequency === 90 && a.sound.time === 0); // a new tone starts in a silent room
   findButton(legend, 'Loudness').onclick(); assert.equal(a.soundSlices[0].mesh.material.uniforms.loud.value, 1); findButton(legend, 'Pulse').onclick(); assert.equal(a.sound.time, 0);
   findButton(legend, 'Reset').onclick(); assert.ok(a.sound.view === 'Pressure' && a.sound.signal === 'Tone');
-  a.state.speakers[0].active = false; a.refresh(); assert.ok(!a.sound.running && !a.soundSlices[0].mesh.visible); assert.match(legend.children[0].textContent, /Select a speaker/); a.state.speakers[0].active = true;
+  a.state.speakers[0].active = false; a.refresh(); assert.ok(!a.sound.running && !a.soundSlices[0].mesh.visible); assert.match(legend.children[0].textContent, /No speaker drives the box/); a.state.speakers[0].active = true;
   a.state.room.x = 10; a.refresh(); assert.match(legend.children[0].textContent, /left wall/); a.state.room.x = 1200; a.refresh(); assert.ok(a.sound.running);
   airflowButton(a).onclick(); assert.ok(a.flow.view.on && !a.sound.on && legend.hidden); button().onclick(); toggle.checked = false; toggle.onchange(); assert.ok(!a.sound.on && legend.hidden && !a.sound.running);
 });

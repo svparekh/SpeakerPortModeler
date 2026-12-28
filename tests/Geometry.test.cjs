@@ -69,10 +69,10 @@ test('speaker recess collision and separation', () => {
 });
 test('peak flow sums only selected speakers in SI units', () => {
   const a = makeApp();
-  const s = { cone: 100, exc: 10, active: true };
+  const [s, other] = a.state.speakers; Object.assign(s, { cone: 100, exc: 10 }); Object.assign(other, { cone: 100, exc: 10, active: false });
   const expected = 2 * Math.PI * 50 * Math.PI * 0.05 ** 2 * 0.01;
-  near(a.peakFlow([s, { ...s, active: false }], 50), expected);
-  near(a.peakFlow([s, s], 50), 2 * expected);
+  near(a.peakFlow([s, other], 50), expected);
+  other.active = true; near(a.peakFlow([s, other], 50), 2 * expected); other.recess = false; near(a.peakFlow([s, other], 50), expected);
   near(a.peakFlow([], 50), 0);
 });
 test('each flare count reaches the requested tuning', () => {

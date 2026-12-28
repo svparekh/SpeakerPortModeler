@@ -5,7 +5,7 @@
   'use strict';
   const { layerOf } = root.SPM.flowSolver, SLOTS = 32; // numbers recorded per step: largest flow, leftover, sweeps, courant, top speed, box pressure, then port flows
   const common = `
-struct Setup { n: vec3i, count: i32, center: vec3f, dt: f32, viscosity: f32, omega: f32, store: f32, eddies: f32, cabinetStore: f32, cabinetLeak: f32, tolerance: f32, samples: u32, ends: vec4i, groups: vec4u, halfGroups: vec4u }
+struct Setup { n: vec3i, count: i32, center: vec3f, dt: f32, viscosity: f32, omega: f32, store: f32, eddies: f32, cabinetStore: f32, cabinetLeak: f32, tolerance: f32, samples: u32, ends: vec4i, groups: vec4u, halfGroups: vec4u, soaked: f32 }
 struct Step { factor: f32, drive: f32, slot: u32, fresh: u32, parity: i32, a: i32, b: i32, c: i32 }
 @group(0) @binding(0) var<uniform> S: Setup;
 @group(0) @binding(1) var<uniform> axis: array<vec4f, 4096>;
@@ -23,6 +23,7 @@ fn room(i: vec3i) -> f32 { return f32(geo[at(i)].y >> 16u) / 65535 * wide(0, i.x
 fn drag(k: i32, i: vec3i) -> f32 { let g = geo[at(i)]; if (k == 2) { return unpack2x16float(g.w).x; } return unpack2x16float(g.z)[k]; }
 fn host(k: i32, i: vec3i) -> i32 { return i32((geo[at(i)].w >> (16u + 3u * u32(k))) & 7u); }
 fn cabinet(i: vec3i) -> bool { return (geo[at(i)].w & 0x2000000u) != 0u; }
+fn fibers(k: i32, i: vec3i) -> f32 { if (S.soaked == 0) { return 0; } let m = i + unit[k]; let a = room(i); let b = room(m); return S.soaked * (select(0, a, (geo[at(i)].w & 0x8000000u) != 0u) + select(0, b, (geo[at(m)].w & 0x8000000u) != 0u)) / max(a + b, 1e-30); }
 fn air(i: vec3i) -> bool { if (any(i < vec3i(0)) || any(i >= S.n)) { return false; } return (geo[at(i)].w & 0x4000000u) != 0u; }
 fn way(w: i32) -> vec3i { return unit[w >> 1u] * ((w & 1) * 2 - 1); }
 fn space(k: i32, i: vec3i) -> f32 {
@@ -63,9 +64,10 @@ fn fast(k: i32, a: i32, i: vec3i) -> f32 { var sum = 0f; var m = 0f; for (var j 
 fn layer(g: f32) -> vec2f { let k = S.viscosity * g * g; if (S.omega == 0) { return vec2f(2 * k, 0); } let x = sqrt(S.omega / (2 * S.viscosity)) / g; if (x < 1e-3) { return vec2f(2 * k, 2f / 3 * k * x / S.omega); }
   let e = exp(-x); let er = 1 - e * cos(x); let ei = e * sin(x); let dr = 1 - (er + ei) / (2 * x); let di = (er - ei) / (2 * x); let all = dr * dr + di * di; return k * x * vec2f(dr + di, (dr - di) / S.omega) / all; }`, code: `
   let s = 2 * S.dt / 3; var next = vec3f(0); var links = vec3f(0);
-  for (var a = 0; a < 3; a++) { let A = area(a, i); if (A == 0) { continue; } var held = 1f; var yields = 1f; let g = drag(a, i); let v = u[c][a]; let old = before[c][a];
+  for (var a = 0; a < 3; a++) { let A = area(a, i); if (A == 0) { continue; } var held = 1f; var yields = 1f; let g = drag(a, i); let v = u[c][a]; let old = before[c][a]; let more = fibers(a, i);
     if (g > 0) { let b = (a + 1) % 3; let d = (a + 2) % 3; let l = layer(g); let thin = S.viscosity * g; let here = length(vec3f(2 * v - old, fast(b, a, i), fast(d, a, i))); var pull = l.x; if (here > 69.74 * thin) { pull = max(pull, g * pow(7.20213 * pow(thin, 8f / 7) + .1376936 * pow(thin, 1f / 7) * here, 1.75) / here); }
-      let mass = 1 + l.y; yields = 1 / (mass + s * pull); held = mass * yields; }
+      let mass = 1 + l.y; yields = 1 / (mass + s * (pull + more)); held = mass * yields; }
+    else if (more > 0) { yields = 1 / (1 + s * more); held = yields; }
     let f = select(2 * now[c][a] - last[c][a], now[c][a], T.fresh == 1u); next[a] = held * (4 * v - old) / 3 + s * yields * f; links[a] = A * s * yields / space(a, i); }
   raw[c] = vec4f(next, 0); link[c] = vec4f(links, 0);` },
     // They also take the mean velocity of the group.
@@ -107,19 +109,19 @@ fn size(a: i32, i: vec3i) -> f32 { return (room(i) + room(i + unit[a])) / 2; }`,
     const adapter = await gpu?.requestAdapter({ powerPreference: 'high-performance' }); if (!adapter) return null; const { maxStorageBufferBindingSize, maxBufferSize, maxStorageBuffersPerShaderStage } = adapter.limits; if (maxStorageBuffersPerShaderStage < 8) return null;
     const device = await adapter.requestDevice({ requiredLimits: { maxStorageBufferBindingSize, maxBufferSize } }), info = adapter.info; return { device, name: [info?.vendor, info?.architecture, info?.device, info?.description].filter(Boolean).join(' ') || 'graphics card', limits: device.limits };
   }
-  const packed = (grid, cabinet) => {
+  const packed = (grid, cabinet, soaked) => {
     const { count, n, area, volume, width, drag, host, label } = grid, out = new Uint32Array(4 * count), short = x => Math.round(65535 * Math.min(1, x)), half = new Float32Array(1), bits = new Uint32Array(half.buffer), f16 = x => { half[0] = Math.min(65000, x); const b = bits[0], e = (b >>> 23) - 112; return x <= 0 || e < 1 ? 0 : e << 10 | b >>> 13 & 1023; };
     for (let k = 0, c = 0; k < n[2]; k++) for (let j = 0; j < n[1]; j++) for (let i = 0; i < n[0]; i++, c++) { if (!label[c]) continue; const x = width[0][i], y = width[1][j], z = width[2][k];
-      out[4 * c] = (short(area[0][c] / (y * z)) | short(area[1][c] / (x * z)) << 16) >>> 0; out[4 * c + 1] = (short(area[2][c] / (x * y)) | short(volume[c] / (x * y * z)) << 16) >>> 0; out[4 * c + 2] = (f16(drag[0][c]) | f16(drag[1][c]) << 16) >>> 0; out[4 * c + 3] = (f16(drag[2][c]) | host[0][c] << 16 | host[1][c] << 19 | host[2][c] << 22 | (label[c] === cabinet ? 1 << 25 : 0) | 1 << 26) >>> 0; }
+      out[4 * c] = (short(area[0][c] / (y * z)) | short(area[1][c] / (x * z)) << 16) >>> 0; out[4 * c + 1] = (short(area[2][c] / (x * y)) | short(volume[c] / (x * y * z)) << 16) >>> 0; out[4 * c + 2] = (f16(drag[0][c]) | f16(drag[1][c]) << 16) >>> 0; out[4 * c + 3] = (f16(drag[2][c]) | host[0][c] << 16 | host[1][c] << 19 | host[2][c] << 22 | (label[c] === cabinet ? 1 << 25 : 0) | 1 << 26 | (soaked?.[c] ? 1 << 27 : 0)) >>> 0; }
     return out;
   };
   /* problem: from flowCase.build. Returns { run(drives) → one record per step, read(what), time, dt, setSweeps, halve, destroy }. */
   async function create({ device }, problem, { dt, eddies = true, tolerance = 1e-4, most = 400, cabinet = 2 }) {
-    const { grid, air, omega, weight, middles, storage } = problem, { count, n } = grid, U = GPUBufferUsage, make = (size, usage = U.STORAGE | U.COPY_SRC | U.COPY_DST) => device.createBuffer({ size: Math.max(16, Math.ceil(size / 4) * 4), usage });
+    const { grid, air, omega, weight, middles, storage, filling, heard } = problem, { count, n } = grid, U = GPUBufferUsage, make = (size, usage = U.STORAGE | U.COPY_SRC | U.COPY_DST) => device.createBuffer({ size: Math.max(16, Math.ceil(size / 4) * 4), usage });
     device.pushErrorScope('out-of-memory'); device.pushErrorScope('validation');
     const vec = [0, 1, 2, 3].map(() => make(16 * count)), one = { raw: make(16 * count), link: make(16 * count), geo: make(16 * count), eddy: make(4 * count), right: make(4 * count), diagonal: make(4 * count) }, press = [make(4 * count), make(4 * count)], BATCH = 64;
-    device.queue.writeBuffer(one.geo, 0, packed(grid, cabinet)); const entries = []; for (let c = 0; c < count; c++) if (weight?.[c]) entries.push(c, weight[c]); one.list = make(4 * entries.length); device.queue.writeBuffer(one.list, 0, new Float32Array(entries.length ? entries : [0, 0])); // cell numbers stay exact in f32 up to 16 million
-    const boxCells = []; for (let c = 0; c < count; c++) if (grid.label[c] === cabinet) boxCells.push(c); const stride = Math.max(1, Math.floor(boxCells.length / 4096)), faces = []; for (let i = 0; i < boxCells.length; i += stride) faces.push(boxCells[i], 0, 0, 0); const samples = faces.length / 4;
+    device.queue.writeBuffer(one.geo, 0, packed(grid, cabinet, filling?.cells)); const entries = []; for (let c = 0; c < count; c++) if (weight?.[c]) entries.push(c, weight[c]); one.list = make(4 * entries.length); device.queue.writeBuffer(one.list, 0, new Float32Array(entries.length ? entries : [0, 0])); // cell numbers stay exact in f32 up to 16 million
+    const boxCells = []; for (let c = 0; c < count; c++) if (heard ? heard(c) : grid.label[c] === cabinet) boxCells.push(c); const stride = Math.max(1, Math.floor(boxCells.length / 4096)), faces = []; for (let i = 0; i < boxCells.length; i += stride) faces.push(boxCells[i], 0, 0, 0); const samples = faces.length / 4;
     middles.forEach(({ pick, sign }, i) => pick.forEach((list, a) => list.forEach((c, k) => faces.push(c, a, i, sign[a][k])))); one.faces = make(4 * faces.length); device.queue.writeBuffer(one.faces, 0, new Int32Array(faces));
     one.args = make(32, U.STORAGE | U.INDIRECT | U.COPY_DST); device.queue.writeBuffer(one.args, 0, new Uint32Array(8)); one.rec = make(4 * SLOTS * BATCH); const staging = make(4 * SLOTS * BATCH, U.MAP_READ | U.COPY_DST);
     const setup = make(192, U.UNIFORM | U.COPY_DST), axes = make(65536, U.UNIFORM | U.COPY_DST), lines = new Float32Array(16384), ends = []; let used = 0; for (let k = 0; k < 3; k++) { ends.push(used); for (let i = 0; i < n[k]; i++) { lines[4 * used] = grid.width[k][i]; lines[4 * used + 1] = grid.middle[k][i]; used++; } } if (used > 4096) throw RangeError('Too many grid lines.'); device.queue.writeBuffer(axes, 0, lines);
@@ -128,7 +130,7 @@ fn size(a: i32, i: vec3i) -> f32 { return (room(i) + room(i + unit[a])) / 2; }`,
     /* Bound of the Jacobi radius, as in the reference: of any cell, links over links and storage. */
     function prepare() {
       const s = 2 * dt / 3, { area, space, volume, label, stride: st } = grid; radius = 0; for (let k = 1; k < n[2] - 1; k++) for (let j = 1; j < n[1] - 1; j++) for (let i = 1; i < n[0] - 1; i++) { const c = i + n[0] * (j + n[1] * k); if (!label[c]) continue; let sum = 0; for (let a = 0; a < 3; a++) { const e = c - st[a]; if (area[a][c]) sum += area[a][c] / space[a][c]; if (area[a][e]) sum += area[a][e] / space[a][e]; } sum *= s; const h = label[c] === cabinet ? inside : outside, own = volume[c] * (1.5 * h.beta / c2 / dt + h.leak); radius = Math.max(radius, sum / (sum + own)); }
-      const raw = new ArrayBuffer(192), f = new Float32Array(raw), I = new Int32Array(raw); I.set([...n, count]); f.set([...problem.center ?? [0, 0, 0], dt, air.viscosity, omega, outside.beta / c2, eddies ? 1 : 0, inside.beta / c2, inside.leak, tolerance], 4); I[15] = samples; I.set([...ends, 0], 16); I.set([...groupsOf([8, 4, 4]), 0], 20); I.set([...groupsOf([4, 4, 4], true), 0], 24); device.queue.writeBuffer(setup, 0, raw);
+      const raw = new ArrayBuffer(192), f = new Float32Array(raw), I = new Int32Array(raw); I.set([...n, count]); f.set([...problem.center ?? [0, 0, 0], dt, air.viscosity, omega, outside.beta / c2, eddies ? 1 : 0, inside.beta / c2, inside.leak, tolerance], 4); I[15] = samples; I.set([...ends, 0], 16); I.set([...groupsOf([8, 4, 4]), 0], 20); I.set([...groupsOf([4, 4, 4], true), 0], 24); f[28] = filling?.pull ?? 0; device.queue.writeBuffer(setup, 0, raw);
       // Factors of the Chebyshev acceleration, two per sweep, for as many sweeps as allowed.
       const view = new DataView(new ArrayBuffer(256 * 2 * most)); let factor = 1; for (let i = 0; i < 2 * most; i++) { view.setFloat32(256 * i, factor, true); view.setInt32(256 * i + 16, i % 2, true); factor = i === 0 ? 1 / (1 - radius ** 2 / 2) : 1 / (1 - radius ** 2 * factor / 4); } device.queue.writeBuffer(factors, 0, view.buffer);
     }

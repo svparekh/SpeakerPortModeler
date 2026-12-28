@@ -71,10 +71,9 @@ test('both halves of the program give the same tuning, in any air and with filli
 test('cone size comes from Sd, and a saved one that differs is kept and named', () => {
   const a = makeApp(), $ = id => a.document.getElementById(id); near(a.peakFlow(a.state.speakers, 40), 2 * Math.PI * 40 * Math.PI * .056 ** 2 * .01, 1e-12);
   a.state.simulation.driver.sd = 100; a.rebuildInputs(); a.refresh(); near(a.peakFlow(a.state.speakers, 40), 2 * Math.PI * 40 * .01 * .01, 1e-12); // 100 cm² moving 10 mm
-  assert.equal(a.state.speakers[0].cone, 112); assert.match(textOf($('velocity')), /Woofer: its saved cone diameter is 112\.0 mm, but the driver's Sd means 112\.8 mm/.exec('') ?? /Select the speakers/); // 112.8 mm is within 2 %
+  assert.equal(a.state.speakers[0].cone, 112); assert.doesNotMatch(textOf($('velocity')), /saved cone/); // 112.8 mm is within 2 %
   a.state.simulation.driver.sd = 85; a.rebuildInputs(); a.refresh(); assert.match(textOf($('velocity')), /saved cone diameter is 112\.0 mm, but the driver's Sd means 104\.0 mm/); // 2·√(85/π) = 10.403 cm
-  const card = $('speakers').children[0]; assert.equal(fieldInput(card, 'Cone diameter, from Sd (mm)').value, '104.0'); assert.ok(fieldInput($('speakers').children[1], 'Cone diameter (mm)')); // the tweeter keeps its own
-  a.state.simulation.driver.sd = null; a.rebuildInputs(); a.refresh(); assert.ok(fieldInput($('speakers').children[0], 'Cone diameter (mm)')); assert.doesNotMatch(textOf($('velocity')), /saved cone/);
+  a.state.simulation.driver.sd = null; a.rebuildInputs(); a.refresh(); assert.doesNotMatch(textOf($('velocity')), /saved cone/);
 });
 test('port air speed comes from the sweep with complete data, and is a rough estimate without', () => {
   const a = makeApp(), $ = id => a.document.getElementById(id), estimate = () => rowValue($('velocity'), 'Frequency (tuning)'); assert.ok(estimate()); assert.match(textOf($('velocity')), /rough estimate/); assert.match(textOf($('headline')), /rough estimate/);
@@ -85,7 +84,7 @@ test('port air speed comes from the sweep with complete data, and is a rough est
 });
 test('mismatched speakers are named, not averaged', () => {
   const a = example(makeApp()), text = () => textOf(a.document.getElementById('velocity')); a.state.speakers[0].cone = 104; a.refresh(); assert.doesNotMatch(text(), /different cones|driver simulation 1/);
-  a.state.speakers[1].active = true; a.refresh(); assert.match(text(), /entered with different cones/); assert.match(text(), /The model has 2 driving speakers, the driver simulation 1/); a.state.speakers[1].cone = 104; a.state.simulation.count = 2; a.refresh(); assert.doesNotMatch(text(), /different cones|driving speakers, the/);
+  a.state.speakers[1].active = true; a.refresh(); assert.match(text(), /Tweeter is left out\. Still needed: Resonance Fs/); Object.assign(a.state.speakers[1].driver, a.state.speakers[0].driver); a.refresh(); assert.match(text(), /Tweeter: its saved cone diameter is 67\.0 mm/); a.state.speakers[1].cone = 104; a.refresh(); assert.doesNotMatch(text(), /saved cone|left out/);
 });
 test('builds saved before tolerances existed get the defaults, and conflicts are named on loading', () => {
   const a = example(makeApp()), saved = JSON.parse(a.exportBuild()); delete saved.state.simulation.tolerance; const b = makeApp(); b.importBuild(JSON.stringify(saved)); assert.deepEqual({ ...b.state.simulation.tolerance }, un.defaults()); assert.equal(b.state.speakers[0].cone, 112);

@@ -223,17 +223,17 @@
 
     .app {
       display: grid;
-      grid-template: "left dl stage dr right" minmax(0, 1fr) "left dl dg dr right" 6px "left dl graphs dr right" var(--graphs) / var(--left) 6px minmax(240px, 1fr) 6px var(--right);
+      grid-template: "left dl stage dr right" minmax(0, 1fr) "left dl dg dr right" 6px "left dl graphs dr right" var(--graphs) / var(--left) var(--left-bar, 6px) minmax(240px, 1fr) var(--right-bar, 6px) var(--right);
       flex: 1;
       min-height: 0
     }
 
     .app[data-graphs=side] {
-      grid-template: "left dl stage dg graphs dr right" minmax(0, 1fr) / var(--left) 6px minmax(240px, 1fr) 6px minmax(200px, var(--beside)) 6px var(--right)
+      grid-template: "left dl stage dg graphs dr right" minmax(0, 1fr) / var(--left) var(--left-bar, 6px) minmax(240px, 1fr) 6px minmax(200px, var(--beside)) var(--right-bar, 6px) var(--right)
     }
 
     .app[data-graphs=closed] {
-      grid-template: "left dl stage dr right" minmax(0, 1fr) / var(--left) 6px minmax(240px, 1fr) 6px var(--right)
+      grid-template: "left dl stage dr right" minmax(0, 1fr) / var(--left) var(--left-bar, 6px) minmax(240px, 1fr) var(--right-bar, 6px) var(--right)
     }
 
     .app[data-graphs=full] {
@@ -256,7 +256,13 @@
     }
 
     .app[data-left=false] {
-      --left: 0px !important
+      --left: 0px !important;
+      --left-bar: 0px
+    }
+
+    .app[data-right=false] {
+      --right: 0px !important;
+      --right-bar: 0px
     }
 
     .divider {
@@ -319,6 +325,7 @@
     }
 
     .tree-row {
+      position: relative;
       display: flex;
       align-items: center;
       min-height: 28px;
@@ -326,8 +333,18 @@
     }
 
     .tree-row.chosen {
-      background: var(--field);
-      box-shadow: inset 2px 0 var(--accent)
+      background: var(--field)
+    }
+
+    /* Straight, and short enough to end before the rounded corners. */
+    .tree-row.chosen::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 6px;
+      bottom: 6px;
+      width: 2px;
+      background: var(--accent)
     }
 
     .tree-name,
@@ -381,6 +398,25 @@
       flex-wrap: nowrap
     }
 
+    .check:has(input:disabled) {
+      color: var(--muted)
+    }
+
+    .chart-speaker:empty {
+      display: none
+    }
+
+    .chart-speaker select {
+      width: auto;
+      max-width: 200px;
+      padding: 3px 8px
+    }
+
+    .chart-note {
+      margin: 0;
+      padding: 8px 14px 0
+    }
+
     .chart-picks {
       display: flex;
       flex: 1;
@@ -422,6 +458,20 @@
       border-top: 1px solid var(--line);
       background: var(--panel);
       font-size: 12px
+    }
+
+    .solver-state {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0
+    }
+
+    .solver-state progress {
+      flex: none;
+      width: 110px;
+      height: 6px;
+      accent-color: var(--accent)
     }
 
     h1,
@@ -775,7 +825,8 @@
     .flow-legend {
       flex: 0 1 auto;
       min-height: 0;
-      width: 250px;
+      width: 270px;
+      max-height: min(70vh, 500px);
       overflow: auto;
       scrollbar-width: thin;
       pointer-events: auto;
@@ -867,10 +918,34 @@
       accent-color: var(--accent)
     }
 
-    .solve + .note + div {
-      margin-top: 8px;
-      padding-top: 8px;
+    /* The groups of the airflow panel: Solve, Playback and Display. */
+    .flow-group,
+    .flow-group .more-body {
+      display: flex;
+      flex-direction: column;
+      gap: 8px
+    }
+
+    .flow-group>*,
+    .flow-group .more-body>* {
+      margin: 0
+    }
+
+    .flow-group+.flow-group,
+    .solve+.note+div {
+      margin-top: 10px;
+      padding-top: 10px;
       border-top: 1px solid var(--line)
+    }
+
+    .flow-group .solve-work {
+      display: flex;
+      flex-direction: column;
+      gap: 6px
+    }
+
+    .flow-group :is(.solve-picks, .solve-buttons, .flow-pick, .flow-bar) {
+      margin: 0
     }
 
     .flow-legend .scale {
@@ -907,6 +982,84 @@
     }
 
     .speed-label.bad {
+      background: var(--bad-bg);
+      color: var(--bad)
+    }
+
+    /* What the colors on the model mean, in the free corner of the view. */
+    .model-legend {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      max-width: min(300px, calc(100% - 20px));
+      margin: 0;
+      padding: 7px 10px;
+      display: grid;
+      gap: 5px;
+      list-style: none;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--panel);
+      font-size: 11px;
+      pointer-events: none
+    }
+
+    .model-legend[hidden] {
+      display: none
+    }
+
+    .model-legend li {
+      display: flex;
+      align-items: center;
+      gap: 8px
+    }
+
+    .swatches {
+      display: flex;
+      flex: none;
+      gap: 3px
+    }
+
+    .swatches i {
+      width: 14px;
+      height: 10px;
+      border-radius: 3px;
+      background: currentColor
+    }
+
+    .swatches.fade i {
+      width: 34px;
+      background: linear-gradient(90deg, color-mix(in srgb, currentColor 15%, transparent), currentColor)
+    }
+
+    .swatches.shell i {
+      border: 1px solid;
+      background: color-mix(in srgb, currentColor 25%, transparent)
+    }
+
+    .swatches.line i {
+      width: 18px;
+      height: 2px
+    }
+
+    .swatches.speed i {
+      width: auto;
+      height: auto;
+      padding: 0 5px;
+      font-style: normal
+    }
+
+    .swatches.speed .ok {
+      background: var(--ok-bg);
+      color: var(--ok)
+    }
+
+    .swatches.speed .warn {
+      background: var(--warn-bg);
+      color: var(--warn)
+    }
+
+    .swatches.speed .bad {
       background: var(--bad-bg);
       color: var(--bad)
     }
@@ -992,6 +1145,17 @@
     td:last-child {
       font-variant-numeric: tabular-nums;
       text-align: right
+    }
+
+    /* Value, error and status stay in one line where there is room; the name beside them gives way. */
+    :is(#clearances, #velocity, #roomOut) {
+      container-type: inline-size
+    }
+
+    @container (min-width: 300px) {
+      :is(#clearances, #velocity, #roomOut) td:has(.pill) {
+        white-space: nowrap
+      }
     }
 
     .card {
@@ -1183,6 +1347,10 @@
       white-space: nowrap
     }
 
+    .gauge>.note {
+      grid-column: 1 / -1
+    }
+
     .track {
       grid-column: 1 / -1;
       position: relative;
@@ -1232,9 +1400,9 @@
     }
 
     .required {
-      margin-left: 6px;
+      margin-left: 3px;
       color: var(--bad);
-      font: 500 11px var(--font)
+      font: 600 13px var(--font)
     }
 
     .sim-charts {
@@ -1247,6 +1415,15 @@
     .sim-chart {
       margin: 0;
       min-width: 0
+    }
+
+    /* Titles, legends and plots of one line of charts share their rows. */
+    .sim-charts>.sim-chart {
+      display: grid;
+      grid-row: span 3;
+      grid-template-rows: subgrid;
+      grid-template-columns: minmax(0, 1fr);
+      row-gap: 0
     }
 
     .sim-chart figcaption {
@@ -1278,8 +1455,9 @@
 
     .sim-legend {
       display: flex;
-      gap: 8px;
-      white-space: nowrap;
+      flex-wrap: wrap;
+      align-content: flex-start;
+      gap: 0 8px;
       min-height: 20px;
       font-size: 12px;
       font-variant-numeric: tabular-nums
@@ -1331,8 +1509,13 @@
       vertical-align: middle
     }
 
-    .sim-legend b {
-      font-weight: 600
+    /* Room for the value under the pointer is kept, so that nothing moves when it appears. */
+    .sim-legend b,
+    .sim-chart figcaption b {
+      display: inline-block;
+      min-width: 5ch;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums
     }
 
     .sim-legend .s1 {

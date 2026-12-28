@@ -4,11 +4,13 @@
   const navigationHint = 'Drag to orbit · right-drag to pan · scroll to zoom · arrows nudge selection';
   /* A speaker drawn from an imported file: the number of the mesh, or empty for the drawn driver; the side of the file that shows its front; mm moved forward; the part that moves with the cone. */
   const noModel = { style: 'Automatic', outline: true, model: '', modelFaces: 'Front', modelShift: 0, modelCone: '' }, styles = ['Automatic', 'Cone', 'Dome'], faces = ['Front', 'Back', 'Left', 'Right', 'Up', 'Down'];
+  /* Driver values are the makers', under Physics. Frame, cutout and depth: dealer listings, see docs/REFERENCES.md. The tweeter's excursion is a placeholder; none is published. */
+  const { w5, rst28, nameOf } = SPM.simulation, coneFrom = area => 20 * Math.sqrt(area / Math.PI), blankDriver = () => SPM.simulation.defaults().driver; // cm² to mm across
   const initial = () => ({
     box: { w: 225, h: 423, d: 227, t: 13, opacity: .32, goal: 40, meshVolume: 0 },
     speakers: [
-      { name: 'Woofer', diam: 167, cone: 112, rear: 112, exc: 10, depth: 80, outerDepth: 40, x: 0, h: 163.5, shape: 'Trapezoid', recess: true, active: true, color: '#d98b3a', ...noModel },
-      { name: 'Tweeter', diam: 100, cone: 67, rear: 67, exc: 1, depth: 42, outerDepth: 13, x: 0, h: 333, shape: 'Two cylinders', recess: true, active: false, color: '#8e6fd0', ...noModel }
+      { name: nameOf(w5), diam: 155.8, cone: coneFrom(w5.sd), rear: 109.4, exc: w5.xmax, depth: 81, outerDepth: 40, x: 0, h: 163.5, shape: 'Trapezoid', recess: true, active: true, sealed: false, driver: { ...blankDriver(), ...w5 }, color: '#d98b3a', ...noModel },
+      { name: nameOf(rst28), diam: 104.7, cone: coneFrom(rst28.sd), rear: 73, exc: 1, depth: 44.4, outerDepth: 13, x: 0, h: 333, shape: 'Two cylinders', recess: true, active: false, sealed: true, driver: { ...blankDriver(), ...rst28 }, color: '#8e6fd0', ...noModel }
     ],
     ports: [{ name: 'Port', section: 'Round', x: 0, h: 321, shift: 46, r: 20.4, rw: 60, rh: 22, thick: 4, flare: 51, straight: 51, innerStraight: 0, angle: 0, radius: 51 * 2 / Math.PI, dir: 'Down', inside: 1.9, outside: 2.5, shape: 'S-curve', edgeInside: 'None', edgeInsideLength: 10, edgeInsideWidth: 10, edgeOutside: 'None', edgeOutsideLength: 10, edgeOutsideWidth: 10, color: '#1d9ec7' }],
     activePort: 0,
@@ -20,11 +22,15 @@
     furniture: [],
     slice: { x: { on: false, v: 0, flip: false }, h: { on: false, v: 211, flip: false }, d: { on: false, v: 113, flip: false } },
     areas: [{ name: 'Amp plate', face: 'Back', u: 0, v: 204.5, w: 155, h: 155, depth: 0 }],
-    target: 50, flareCount: 2, simulation: SPM.simulation.defaults(), mesh: null, meshName: '', meshScale: 1, meshRot: { x: 0, y: 0, z: 0 }, meshPos: { x: 0, y: 0, z: 0 }
+    target: 50, flareCount: 2, simulation: SPM.simulation.defaults(), damping: SPM.damping.defaults(), mesh: null, meshName: '', meshScale: 1, meshRot: { x: 0, y: 0, z: 0 }, meshPos: { x: 0, y: 0, z: 0 }
   });
   const speakerMeshes = new Map(); // number → { name, parts: [{ name, color, geometry }] }; kept for undo
   let originalMesh = null, meshCheck = null, openEdges = null, rectDims = null, skippedHoles = [], lastLength = null;
   let state = initial(), selected = 'Port', picking = false, dirty = true;
+  /* Every speaker has its own driver. simulation.driver is that of the first one driving the box; without any, of the first that could. The number of drivers is that of the speakers that do. */
+  const spareDriver = blankDriver(), mainSpeaker = () => inUse()[0] ?? state.speakers.find(s => !s.sealed) ?? state.speakers[0];
+  function linkDriver() { Object.defineProperty(state.simulation, 'driver', { enumerable: true, configurable: true, get: () => mainSpeaker()?.driver ?? spareDriver, set: v => { Object.assign(mainSpeaker()?.driver ?? spareDriver, v); } }); Object.defineProperty(state.simulation, 'count', { enumerable: true, configurable: true, get: () => Math.max(1, inUse().length), set() { } }); }
+  linkDriver();
   const un = SPM.uncertainty, labels = SPM.errorLabel.create({ $, node }), { value: labelled, element: errorOf } = labels;
   const fmt = (v, n = 1) => Number.isFinite(v) ? v.toFixed(n) : '—';
   const signed = (v, n = 1) => (v < 0 ? '−' : '+') + fmt(Math.abs(v), n);
@@ -108,6 +114,7 @@
   function refreshMoved() { if (selected !== 'Port') rebuildInputs(); refresh(); }
   const frame = SPM.workspace.create({ $, node, button, clear }, () => response.showCharts());
   const meshInputs = { dims: [], vol: null };
+  let meshAir = null; // bounds of the air space of a mesh that has an inner surface, as placed
   /* Rebuilds the mesh from the original: scale, rotate (XYZ), re-seat on the floor centered in X with the
      front face at depth 0, then add the offset. */
   function updateMesh(resetVolume) {
@@ -117,6 +124,8 @@
     for (const x of [g, lines]) x.scale(s, s, s).applyMatrix4(new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(r.x * rad, r.y * rad, r.z * rad)));
     g.computeBoundingBox(); const bb = g.boundingBox, size = bb.getSize(new THREE.Vector3());
     const move = [-(bb.min.x + bb.max.x) / 2 + t.x, -bb.min.y + t.y, -bb.max.z + t.z]; for (const x of [g, lines]) x.translate(...move); openEdges?.dispose(); openEdges = lines;
+    const cavity = SPM.meshFile.airSpace(meshCheck).kind === 'cavity' && meshCheck.shells.find(s => s.depth === 1); meshAir = cavity ? new THREE.Box3() : null;
+    if (cavity) { const at = g.getAttribute('position'), v = new THREE.Vector3(); for (const t of cavity.list) for (let k = 3 * t; k < 3 * t + 3; k++) meshAir.expandByPoint(physical(v.fromBufferAttribute(at, g.index ? g.index.getX(k) : k))); }
     if (state.mesh) state.mesh.dispose();
     state.mesh = g; box.w = size.x; box.h = size.y; box.d = size.z;
     if (resetVolume) box.meshVolume = 0;
@@ -124,13 +133,13 @@
     meshInputs.dims.forEach((input, i) => input.value = input.lastValue = [box.w, box.h, box.d][i]);
   }
   function addSpeaker() {
-    state.speakers.push({ name: 'Speaker ' + (state.speakers.length + 1), diam: 100, cone: 80, rear: 80, exc: 5, depth: 40, outerDepth: 20, x: 0, h: state.box.h / 2, shape: 'Trapezoid', recess: true, active: false, color: ['#d98b3a', '#8e6fd0', '#3aa86b', '#d9534f'][state.speakers.length % 4], ...noModel });
+    state.speakers.push({ name: 'Speaker ' + (state.speakers.length + 1), diam: 100, cone: 80, rear: 80, exc: 5, depth: 40, outerDepth: 20, x: 0, h: state.box.h / 2, shape: 'Trapezoid', recess: true, active: false, sealed: false, driver: { ...blankDriver(), sd: Number((Math.PI * 16).toPrecision(6)), xmax: 5 }, color: ['#d98b3a', '#8e6fd0', '#3aa86b', '#d9534f'][state.speakers.length % 4], ...noModel });
     choose('Speaker ' + (state.speakers.length - 1));
   }
   function removeSpeaker(i) {
     state.speakers.splice(i, 1);
     if (selected !== 'Port') { const k = +selected; selected = k === i ? 'Port' : k > i ? String(k - 1) : selected; }
-    follow(); rebuildInputs(); refresh();
+    follow(); pickDriver(driverShown > i ? driverShown - 1 : driverShown); rebuildInputs(); refresh();
   }
   function removePort(i) {
     state.ports.splice(i, 1); if (state.activePort > i || state.activePort === state.ports.length) state.activePort--;
@@ -139,9 +148,12 @@
   /* The component whose fields are shown: 'Cabinet', 'Room', 'Slices', or 'Speaker', 'Port', 'Area' or 'Item' with its number. Speakers and ports are
      also what the position controls and the arrow keys move. */
   let component = 'Cabinet';
+  /* The speaker whose driver is shown under Physics. */
+  let driverShown = 0; const shownDriver = () => state.speakers[driverShown]?.driver ?? state.simulation.driver;
+  function pickDriver(i) { driverShown = clamp(i, 0, Math.max(0, state.speakers.length - 1)); response.buildInputs(); }
   function choose(key) {
     const [kind, i] = key.split(' '); component = key; picking = false;
-    if (kind === 'Port') { state.activePort = +i; selected = 'Port'; } if (kind === 'Speaker') selected = i;
+    if (kind === 'Port') { state.activePort = +i; selected = 'Port'; } if (kind === 'Speaker') { selected = i; pickDriver(+i); }
     rebuildInputs(); refresh();
   }
   /* Keeps the shown component in step after the position target changed, or a component went away. */
@@ -150,7 +162,7 @@
     if (kind === 'Speaker' || kind === 'Port') component = selected === 'Port' ? 'Port ' + state.activePort : 'Speaker ' + selected;
     if ((kind === 'Area' && !state.areas[i]) || (kind === 'Item' && !state.furniture[i])) component = kind === 'Item' ? 'Room' : 'Cabinet';
   }
-  const drawnParts = { Cabinet: ['Cabinet'], Speaker: ['Speaker', 'Position'], Port: ['Port', 'Position', 'Length'], Area: ['Areas'], Room: ['Room'], Item: ['Room'], Slices: ['Slices'] };
+  const drawnParts = { Cabinet: ['Cabinet'], Speaker: ['Speaker', 'Position'], Port: ['Port', 'Position', 'Length'], Area: ['Areas'], Damping: ['Damping'], Room: ['Room'], Item: ['Room'], Slices: ['Slices'] };
   function showComponent() {
     const [kind, i] = component.split(' '), only = (list, card) => list.forEach(c => c.hidden = !!card && c !== card);
     for (const part of new Set(Object.values(drawnParts).flat())) $('part' + part).hidden = !drawnParts[kind].includes(part);
@@ -163,6 +175,7 @@
     { label: 'Speakers', add: ['Add speaker', addSpeaker], children: b.speakers.map((s, k) => ({ label: s.name, key: 'Speaker ' + k, color: s.color, shown: s.recess, toggle: () => { s.recess = !s.recess; rebuildInputs(); refresh(); }, remove: () => removeSpeaker(k) })) },
     { label: 'Ports', add: ['Add port', addPort], children: b.ports.map((p, k) => ({ label: p.name, key: 'Port ' + k, color: p.color, copy: () => { state.activePort = k; addPort(); }, remove: b.ports.length > 1 ? () => removePort(k) : null })) },
     { label: 'Additional areas', add: ['Add area', addArea], children: b.areas.map((a, k) => ({ label: a.name, key: 'Area ' + k, remove: () => { state.areas.splice(k, 1); follow(); rebuildInputs(); refresh(); } })) },
+    { label: 'Damping material', key: 'Damping' },
     { label: 'Room', key: 'Room', shown: b.room.on, toggle: () => { b.room.on = !b.room.on; if (!b.room.on) { if (component !== 'Room') follow(); setView([viewDirection.x, viewDirection.y, viewDirection.z], true); } rebuildInputs(); refresh(); }, children: b.room.on ? b.furniture.map((f, k) => ({ label: f.name, key: 'Item ' + k, remove: () => { state.furniture.splice(k, 1); follow(); rebuildInputs(); refresh(); } })) : [] },
     { label: 'Slice planes', key: 'Slices' }], component, choose);
   }
@@ -170,19 +183,18 @@
     const sp = clear('speakers');
     state.speakers.forEach((s, i) => {
       const card = node('div', 'card'); sp.append(card);
+      check(card, 'Enable', s.recess, v => { s.recess = v; rebuildInputs(); }); const role = roleOf(s); if (!s.recess || s.active) { if (role) note(card, role, s.recess ? 'error' : undefined); }
       textField(card, 'Name', s, 'name'); field(card, 'Color', s.color, v => s.color = v, { type: 'color', live: true }); numeric(card, 'Frame diameter (mm)', s, 'diam', 1);
-      if (fromDriver(s)) for (const [label, value] of [['Cone diameter, from Sd (mm)', coneOf(s).toFixed(1)], ['Cone area Sd, under Physics (cm²)', state.simulation.driver.sd]]) field(card, label, value, () => { }).disabled = true;
-      else {
-        field(card, 'Cone diameter (mm)', s.cone, v => { s.cone = v; rebuildInputs(); }, { min: 1 });
-        field(card, 'Cone area (cm²)', Number((Math.PI * (s.cone / 20) ** 2).toFixed(2)), v => { s.cone = 20 * Math.sqrt(v / Math.PI); rebuildInputs(); }, { min: .01 });
-      }
-      numeric(card, 'Excursion peak (mm)', s, 'exc', 0);
+      const driverChanged = () => { followDriver(); rebuildInputs(); response.buildInputs(); };
+      choice(card, 'Type', s.driver, 'type', SPM.simulation.types, driverChanged); response.library(card, s.driver, () => { driverChanged(); refresh(); });
+      const drives = check(card, 'Drives the box', s.active, v => { s.active = v; rebuildInputs(); response.buildInputs(); }); drives.disabled = s.sealed || !s.recess; drives.title = s.sealed ? 'A speaker with a sealed back cannot drive the box' : s.recess ? '' : 'The speaker is turned off'; check(card, 'Sealed back', s.sealed, v => { s.sealed = v; if (v) s.active = false; rebuildInputs(); response.buildInputs(); });
+      if (s.recess && !s.active && !s.sealed) note(card, 'Calculated with a still cone. A real one would move with the pressure in the box. Turn on one of the two switches if that fits this speaker.');
       if (s.shape !== 'Cylinder') numeric(card, 'Rear recess diameter (mm)', s, 'rear', 1);
       field(card, 'Depth (mm)', s.depth, v => { s.depth = v; s.outerDepth = Math.min(s.outerDepth, v); rebuildInputs(); }, { min: 0 });
       numeric(card, 'Center X (mm)', s, 'x'); numeric(card, 'Height (mm)', s, 'h');
       choice(card, 'Recess shape', s, 'shape', ['Trapezoid', 'Two cylinders', 'Cylinder'], rebuildInputs);
       if (s.shape === 'Two cylinders') numeric(card, 'Outside cylinder depth (mm)', s, 'outerDepth', 0, s.depth);
-      check(card, 'Enable', s.recess, v => s.recess = v); check(card, 'Show the recess', s.outline, v => s.outline = v);
+      check(card, 'Show the recess', s.outline, v => s.outline = v);
       if (s.model) {
         const { name, parts } = speakerMeshes.get(s.model); note(card, 'Drawn from ' + name + '. The recess above still sets volume and clearances.');
         choice(card, 'Front of the file', s, 'modelFaces', faces); field(card, 'Move forward (mm)', s.modelShift, v => s.modelShift = v, { live: true, range: [-50, 50, .5] });
@@ -191,7 +203,7 @@
       } else { choice(card, 'Drawn as', s, 'style', styles); meshes.picker(card, 'Use a model file…', 'Speaker ' + i); }
       button(card, 'Remove speaker', () => removeSpeaker(i));
     });
-    notes(sp, 'speakers', ['Cone diameter and excursion set the air speed until the driver is entered under Physics. After that, a speaker that drives the port takes its cone size from Sd and its travel from the calculation at the entered voltage. Rear recess diameter sets the recess shape: the back of the trapezoid, or the inner cylinder.']);
+    notes(sp, 'speakers', ['Cone area Sd and excursion Xmax are entered for each speaker under Physics. The driver of a speaker that drives the box moves the air in the box and in the ports. With complete driver data its travel is calculated at the entered voltage.', 'A sealed back means the speaker has its own closed housing, as most tweeters do: its cone never moves air in the box. Its body still counts for net volume, clearances and the airflow solver.', 'A speaker that is turned off is not in the model: no hole, no body and no cone, in every calculation. A speaker that should drive the box but lacks driver values is left out of the graphs and the solver until they are entered.', 'Rear recess diameter sets the recess shape: the back of the trapezoid, or the inner cylinder.']);
     buildPosition();
     const sl = clear('slices');
     for (const [k, label] of [['x', 'Width'], ['h', 'Height'], ['d', 'Depth']]) {
@@ -254,7 +266,7 @@
         rebuildInputs(); refresh();
       });
     }
-    buildAreas(); showComponent();
+    buildAreas(); buildDamping(); showComponent();
   }
   const meshes = SPM.meshImport.create({
     $, node, button, THREE, fflate: globalThis.fflate, scale: () => state.meshScale, wall: () => state.box.t, roles: () => [{ key: 'Enclosure', label: 'Enclosure' }, ...state.speakers.map((s, i) => ({ key: 'Speaker ' + i, label: (state.speakers.findIndex(o => o.name === s.name) < i ? i + 1 + ' ' : '') + s.name }))],
@@ -282,6 +294,38 @@
     note(a, 'Areas are visual. Volume and tuning treat them as plain enclosure wall; only the clearances that name an area use it.');
     notes(a, 'areas', ['Horizontal center is measured from the face center, positive to the right as seen from outside that face (top and bottom: as seen from the front). Vertical center is measured from the bottom; top and bottom use depth from the front instead. Depth is measured inward from the outside face.']);
   }
+  function buildDamping() {
+    const p = clear('damping'), d = state.damping, { materials, walls, places, options } = SPM.damping, m = materials[d.material];
+    choice(p, 'Material', d, 'material', options.material, () => { if (materials[d.material]) d.density = materials[d.material].at[0]; buildDamping(); });
+    if (d.material === 'None') { note(p, 'Wool, stuffing or foam makes the air in the box softer and takes some of its motion.'); return; }
+    numeric(p, 'Density (kg/m³)', d, 'density', 1, 300);
+    if (!m) for (const [label, key] of [['Flow resistivity (Pa·s/m²)', 'resistivity'], ['Fiber thickness (µm)', 'fiber']]) field(p, label, d[key] ?? '', v => { d[key] = v; }, { min: SPM.damping.limits[key][0], max: SPM.damping.limits[key][1] });
+    choice(p, 'Placed as', d, 'place', places, buildDamping);
+    if (d.place === places[0]) numeric(p, 'Share of the box (%)', d, 'share', 1, 100); else { numeric(p, 'Thickness (mm)', d, 'thickness', 1, 1000); for (const w of walls) check(p, w + ' wall', d['on' + w], v => d['on' + w] = v); }
+    p.append(node('div', 'damping-out')); showDamping();
+    notes(p, 'damping', ['The density is that of the material as it lies in the box, so stuffing pressed together counts higher. ' + (m ? 'Flow resistivity and fiber thickness come from published measurements at ' + m.range.join(' to ') + ' kg/m³.' : 'Both values of your own material are needed. The maker may state the flow resistivity in rayl/m, which is the same unit.'),
+      'A share of the box lies against the back wall, over its whole width and height. On an imported enclosure, places are measured from the bounds of its inner surface, or, without one, from its outer bounds less the wall thickness. Ports, recesses and areas stay free of material.',
+      'Softer air counts like a larger box. The absorption loss is that of heat passing to the fibers and of drag. Both are calculated at the box tuning and used at every frequency. A filling factor other than 1, or a loss QA, entered under Physics takes their place.',
+      'The material is taken to stand still and to be even. Loose stuffing moves with the air at low frequencies and then holds it back less.']);
+  }
+  /* What the material does, beside its inputs. */
+  function showDamping(m = calculate()) {
+    const out = [...$('damping').children].find(c => c.className === 'damping-out'); if (!out) return; out.replaceChildren(); const properties = SPM.damping.propertiesOf(state.damping), range = SPM.damping.materials[state.damping.material]?.range;
+    if (!properties) { note(out, 'Enter the flow resistivity and the fiber thickness. Until then the box counts as empty.', 'error'); return; } if (range && (state.damping.density < range[0] || state.damping.density > range[1])) note(out, 'Nothing was measured at this density, so the flow resistivity is extended from ' + range.join(' to ') + ' kg/m³.', 'error');
+    table(out, [['Flow resistivity', fmt(properties.resistivity, 0) + ' Pa·s/m²'], ...(plugged() || !m.filling ? [] : [['Air softer by', fmt(100 * (m.filling.compliance - 1), 0) + ' %' + (state.simulation.compliance === 1 ? ' (estimated)' : ', entered')], ['Absorption loss QA', fmt(state.simulation.qa ?? m.filling.qa, 1) + (state.simulation.qa === null ? ' (estimated)' : ', entered')]])]);
+    if (plugged()) note(out, state.simulation.kind === 'Infinite baffle' ? 'An infinite baffle has no box, so the material changes nothing.' : 'The enclosure has no open port. What the material does is listed with the results under Physics.');
+    const buried = buriedPorts(); if (buried.length) note(out, buriedText(buried), 'error');
+  }
+  /* The damping material as the box model wants it, or null: { properties, layers, inner: the room inside the walls }. */
+  function filling() {
+    const properties = SPM.damping.propertiesOf(state.damping); if (!properties || !validBox()) return null; const { min, max } = (state.mesh && meshAir) || cabinetBox().expandByScalar(-state.box.t), inner = { lo: min.toArray(), hi: max.toArray() }, layers = SPM.damping.layersOf(state.damping, inner); return layers.length ? { properties, layers, inner } : null;
+  }
+  /* Ports whose inner mouth lies in the material, which then holds back their air as the box model does not know. */
+  function buriedPorts() {
+    const { layers } = (state.simulation.kind === 'Ported' && filling()) || { layers: [] }; if (!layers.length) return [];
+    return state.ports.filter(p => { const L = portLength(p); return [pathAt(L, p).p, ...outline(L, p, 24)].some(q => layers.some(({ lo, hi }) => q.toArray().every((x, k) => x > lo[k] && x < hi[k]))); });
+  }
+  const buriedText = list => 'The inner mouth of ' + list.map(p => p.name).join(' and ') + ' lies in the damping material, which can nearly close it. Tuning and response do not include that and do not hold. Keep the material away from the mouth.';
   let roomInputs = {}, itemInputs = [], soundButton = null;
   function buildRoom() {
     const p = clear('room'), r = state.room;
@@ -337,20 +381,20 @@
   }
 
   /* Build files: the whole state as JSON, with an imported enclosure's original triangles embedded. */
-  const stateKeys = ['box', 'speakers', 'ports', 'activePort', 'room', 'furniture', 'slice', 'areas', 'target', 'flareCount', 'simulation', 'meshName', 'meshScale', 'meshRot', 'meshPos'];
+  const stateKeys = ['box', 'speakers', 'ports', 'activePort', 'room', 'furniture', 'slice', 'areas', 'target', 'flareCount', 'simulation', 'damping', 'meshName', 'meshScale', 'meshRot', 'meshPos'];
   const limits = {
     box: { w: [0], h: [0], d: [0], t: [.1], opacity: [0, 1], goal: [0], meshVolume: [0] },
     speakers: { diam: [1], cone: [.1], rear: [1], exc: [0], depth: [0], outerDepth: [0] },
     ports: { r: [.1], rw: [1], rh: [1], thick: [.1], flare: [0], straight: [0], innerStraight: [0], angle: [-360, 360], radius: [.1], inside: [1], outside: [1], edgeInsideLength: [.1], edgeInsideWidth: [.1], edgeOutsideLength: [.1], edgeOutsideWidth: [.1] },
     room: { w: [500, 20000], l: [500, 20000], h: [500, 20000], x: [0], z: [0], y: [0], turn: [-180, 180], absorb: [0, 95] },
     furniture: { w: [1], l: [1], h: [1], x: [0], z: [0], y: [0], absorb: [0, 95] },
-    areas: { v: [0], w: [1], h: [1], depth: [0] }, target: [.1], meshScale: [.000001], simulation: SPM.simulation.limits
+    areas: { v: [0], w: [1], h: [1], depth: [0] }, target: [.1], meshScale: [.000001], simulation: SPM.simulation.limits, damping: SPM.damping.limits
   };
   const edgeShapes = ['None', 'Radius', 'Elliptical curve'];
   const options = {
-    speakers: { shape: ['Trapezoid', 'Two cylinders', 'Cylinder'], modelFaces: faces, style: styles },
+    speakers: { shape: ['Trapezoid', 'Two cylinders', 'Cylinder'], modelFaces: faces, style: styles, driver: SPM.simulation.options.driver },
     ports: { section: ['Round', 'Rectangular'], dir: ['Down', 'Up', 'Left', 'Right'], shape: ['S-curve', 'Exponential', 'Linear'], edgeInside: edgeShapes, edgeOutside: edgeShapes },
-    areas: { face: ['Back', 'Front', 'Left', 'Right', 'Top', 'Bottom'] }, flareCount: [0, 1, 2], simulation: SPM.simulation.options,
+    areas: { face: ['Back', 'Front', 'Left', 'Right', 'Top', 'Bottom'] }, flareCount: [0, 1, 2], simulation: SPM.simulation.options, damping: SPM.damping.options,
     placement: { mode: ['Center', 'Edge'], edge: ['Left', 'Right', 'Top', 'Bottom'] }
   };
   function exportBuild() {
@@ -391,18 +435,23 @@
     let file; try { file = JSON.parse(text); } catch { throw Error('This is not a build file.'); }
     if (file?.format !== 'speaker-port-calculator') throw Error('This is not a build file.');
     if (file.version !== 1) throw Error('This build file needs a newer version of the calculator.');
-    const defaults = initial(), next = {};
+    const defaults = { ...initial(), simulation: SPM.simulation.defaults() }, next = {}; defaults.speakers[0].driver = blankDriver(); // a file without a driver gets none
     // Files saved before obstructions and wall absorption existed get the defaults.
     const saved = { furniture: [], ...file.state }; if (saved.room) saved.room = { absorb: defaults.room.absorb, ...saved.room }; defaults.furniture = [newItem()];
     // Files saved before the response workspace, or an earlier version of it, get its defaults.
     const fill = (base, data) => data && typeof data === 'object' ? { ...base, ...data } : data, sim = defaults.simulation; saved.simulation = 'simulation' in saved ? fill(sim, saved.simulation) : sim;
     if (saved.simulation) for (const k of ['air', 'driver', 'radiator', 'panel', 'tolerance']) saved.simulation[k] = fill(sim[k], saved.simulation[k]);
-    if (Array.isArray(saved.speakers)) saved.speakers = saved.speakers.map(s => fill(noModel, s)); // from before speakers could be drawn from a file
+    if (Array.isArray(saved.speakers)) {
+      // From before speakers could be drawn from a file, and before each had its own driver: the one driver then goes to those that drive the box, or to the first.
+      const some = saved.speakers.some(s => s?.active), one = s => s?.active || !some && s === saved.speakers[0]; saved.speakers = saved.speakers.map(s => { const x = fill({ ...noModel, sealed: false, driver: one(s) ? saved.simulation?.driver : {} }, s); return x && { ...x, driver: fill(blankDriver(), x.driver) }; });
+    }
+    saved.damping = 'damping' in saved ? fill(defaults.damping, saved.damping) : defaults.damping; // older files have none
     // Files saved before ends could be rounded get sharp ones.
     if (Array.isArray(saved.ports)) { const sharp = Object.fromEntries(Object.entries(defaults.ports[0]).filter(([k]) => k.startsWith('edge'))); saved.ports = saved.ports.map(p => fill(sharp, p)); }
     for (const k of stateKeys) next[k] = conform(defaults[k], saved[k], k, limits[k], options[k]);
     if (!next.ports[next.activePort]) throw Error('The file has no selected port.');
     if (next.speakers.some(s => s.outerDepth > s.depth)) throw Error('A speaker has an outside cylinder deeper than its recess.');
+    if (next.speakers.some(s => s.active && s.sealed)) throw Error('A speaker cannot drive the box with a sealed back.');
     const place = conform(placement, file.placement, 'placement', { dist: [0] }, options.placement);
     const target = file.selected === 'Port' || (String(+file.selected) === file.selected && next.speakers[+file.selected]) ? file.selected : 'Port';
     let mesh = null, dims = null;
@@ -416,11 +465,12 @@
       drawn.set(s.model, { name, parts: parts.map(p => ({ name: p.name, color: p.color, geometry: unpack(p.mesh, 'speaker') })) });
     }
     const { w, h, d } = next.box; if (!mesh && Math.min(w, h, d) < 1) throw Error('The cabinet dimensions are out of range.');
-    for (const [id, x] of drawn) if (!speakerMeshes.has(id)) speakerMeshes.set(id, x); applyBuild({ state: next, selected: target, placement: place, rectDims: dims, mesh });
+    for (const [id, x] of drawn) if (!speakerMeshes.has(id)) speakerMeshes.set(id, x); const { count } = next.simulation; applyBuild({ state: next, selected: target, placement: place, rectDims: dims, mesh });
+    return count !== state.simulation.count && inUse().length && driverKinds().length < 2 ? 'It was saved with ' + count + ' as the number of drivers. Now the speakers that drive the box in the model count, ' + state.simulation.count : '';
   }
-  function applyBuild({ state: next, selected: target, placement: place, rectDims: dims, mesh }) {
+  function applyBuild({ state: next, selected: target, placement: place, rectDims: dims, mesh }, again = false) {
     if (originalMesh) { originalMesh.dispose(); state.mesh.dispose(); } // frees graphics memory only; undo may bring the mesh back
-    originalMesh = mesh; rectDims = dims; state.mesh = null; Object.assign(state, next); selected = target; placement = place; picking = false;
+    originalMesh = mesh; rectDims = dims; state.mesh = null; Object.assign(state, next); if (!state.speakers.length) Object.assign(spareDriver, blankDriver(), next.simulation.driver); linkDriver(); driverShown = target !== 'Port' ? +target : again ? clamp(driverShown, 0, Math.max(0, state.speakers.length - 1)) : Math.max(0, state.speakers.indexOf(mainSpeaker())); selected = target; placement = place; picking = false;
     if (mesh) updateMesh();
     follow(); rebuildInputs(); response.buildInputs(); refresh();
   }
@@ -430,7 +480,7 @@
       const saved = {}; for (const k of stateKeys) saved[k] = state[k]; const meshId = originalMesh?.uuid ?? null, mesh = originalMesh;
       return { key: JSON.stringify([{ ...saved, activePort: 0 }, rectDims, meshId]), data: { text: JSON.stringify({ state: saved, selected, placement, rectDims }), mesh } };
     },
-    restore({ text, mesh }) { applyBuild({ ...JSON.parse(text), mesh }); }
+    restore({ text, mesh }) { applyBuild({ ...JSON.parse(text), mesh }, true); }
   });
   function travel(way) { if (history[way]()) message(way === 'undo' ? 'Undone' : 'Redone'); showHistory(); }
   let undoButtons = null;
@@ -444,7 +494,7 @@
     const bar = $('files'), picker = node('input'); picker.type = 'file'; picker.accept = '.json,application/json'; picker.hidden = true;
     picker.onchange = async () => {
       const file = picker.files[0]; if (!file) return;
-      try { importBuild(await file.text()); message(['Loaded ' + file.name, ...coneNotes().slice(0, 1)].join('. ')); } catch (e) { message('Could not load ' + file.name + '. ' + e.message, true); }
+      try { const changed = importBuild(await file.text()); message(['Loaded ' + file.name, ...[changed, ...coneNotes()].filter(Boolean).slice(0, 1)].join('. ')); } catch (e) { message('Could not load ' + file.name + '. ' + e.message, true); }
       picker.value = '';
     };
     frame.iconButton(bar, 'open', 'Open a build', () => picker.click());
@@ -570,24 +620,51 @@
   let airKept = null;
   function air() { const key = JSON.stringify(state.simulation.air); if (airKept?.key !== key) airKept = { key, value: SPM.simulation.airOf(state.simulation.air) }; return airKept.value; }
   const soundSpeed = () => 1000 * air().speed;
-  /* Cone size is entered once: the speakers that drive the port take it from the driver's Sd. */
-  function fromDriver(s) { return s.active && state.simulation.driver.sd > 0; }
-  function coneOf(s) { return fromDriver(s) ? 20 * Math.sqrt(state.simulation.driver.sd / Math.PI) : s.cone; }
+  /* Cone size and excursion are those of the speaker's driver. The last known ones stand in while it has none. */
+  function coneOf(s) { return s.driver.sd > 0 ? coneFrom(s.driver.sd) : s.cone; }
+  function excursionOf(s) { return s.driver.xmax > 0 ? s.driver.xmax : s.exc; }
+  /* After an edit of a driver its speaker takes over what changed, so nothing stale is left when the driver is cleared. A speaker named after its driver is renamed with it. */
+  let followed = new Map();
+  function noteDriver() { followed = new Map(state.speakers.map(({ driver: d }) => [d, { sd: d.sd, xmax: d.xmax, name: nameOf(d) || followed.get(d)?.name }])); }
+  function followDriver() {
+    for (const s of state.speakers) { const d = s.driver, was = followed.get(d), name = nameOf(d); if (!was) continue; if (d.sd !== was.sd) s.cone = coneOf(s); if (d.xmax !== was.xmax) s.exc = excursionOf(s); if (name && s.name === was.name) s.name = name; }
+  }
   /* The simulated response at one frequency, kept because the views ask for it on every frame. */
   let responseKept = null;
   function responseAt(f) { const { result } = response.last; if (responseKept?.result !== result || responseKept.f !== f) responseKept = { result, f, value: SPM.box.respond(result.system, f, result.voltage) }; return responseKept.value; }
+  /* The speakers that should drive the box: turned on, and not only marked to drive it. */
+  const driving = () => state.speakers.filter(s => s.recess && s.active);
+  /* Why the driver of a speaker cannot be calculated, or ''. */
+  const faultOf = s => SPM.simulation.faultOf(s.driver, air());
+  /* Those that every calculation counts. One whose driver cannot be calculated is left out; when that is all of them, they count for the rough estimates. */
+  function inUse() { const on = driving(), sound = on.filter(s => !faultOf(s)); return sound.length ? sound : on; }
+  const leftOut = () => { const used = inUse(); return driving().filter(s => !used.includes(s)); };
+  /* What a speaker does in the model, where that is not plain. */
+  function roleOf(s) {
+    if (!s.recess) return 'Turned off. It is not in the model and changes no result.'; if (s.sealed) return 'Its back is sealed, so it does not drive the box and its driver values are not needed.'; if (!s.active) return 'It does not drive the box, so its driver values are not used.';
+    const fault = faultOf(s); return fault && 'Left out of the graphs and the solver. ' + fault;
+  }
   /* One-way travel of a cone in mm: calculated at the entered voltage with complete driver data, otherwise as entered. */
-  function travelOf(s, f = playing()?.frequency()) { return s.active && response.last && f > 0 ? responseAt(f).excursionPeak * 1000 : s.exc; }
+  function travelOf(s, f = playing()?.frequency()) { if (!inUse().includes(s)) return 0; const i = kindOf(s); return response.last && f > 0 && i >= 0 ? responseAt(f).cones[i].excursionPeak * 1000 : excursionOf(s); }
+  /* The speakers in use, by kind of driver: those with the same values are one kind. */
+  function driverKinds() {
+    const kinds = new Map(); for (const s of inUse()) { const { maker, model, type, source, conditions, ...values } = s.driver, key = JSON.stringify(values); if (!kinds.has(key)) kinds.set(key, []); kinds.get(key).push(s); } return [...kinds.values()];
+  }
+  /* The names of its speakers, numbered where another kind has the same. */
+  function groupName(list, group) { const names = list.map(all => all.map(s => s.name).join(', ')), i = list.indexOf(group), name = names[i]; return names.filter(n => n === name).length > 1 ? name + ' (' + names.slice(0, i + 1).filter(n => n === name).length + ')' : name; }
+  /* The speakers whose part of the response can be shown by itself: { key: place in the list, name, kind }. */
+  function partsOf() { const list = inUse(), kinds = driverKinds(); return list.length < 2 ? [] : list.map((s, i) => ({ key: state.speakers.indexOf(s), name: s.name + (list.some(o => o !== s && o.name === s.name) ? ' (' + list.slice(0, i + 1).filter(o => o.name === s.name).length + ')' : ''), kind: kinds.findIndex(k => k.includes(s)) })); }
+  /* Which kind of the calculated response a speaker is, −1 when it came later. */
+  function kindOf(s) { const { groups } = response.last?.result.system ?? {}; return groups ? groups.findIndex(g => g.members.includes(s)) : 0; }
   /* Port flow over cone flow at the tuning: from the driver calculation, or 1, the assumption of the estimate. */
   function resonance(f) { if (!response.last) return 1; const { portFlow, coneFlow } = responseAt(f), size = z => Math.hypot(...z); return size(portFlow) / size(coneFlow) || 1; }
-  const plugged = () => state.simulation.kind !== 'Ported' && !!response.last;
+  const idle = 'No speaker drives the box. Turn on Drives the box for one under Components, and enter its driver under Physics.';
+  const plugged = () => state.simulation.kind !== 'Ported';
   /* What the entries about the driving speakers leave unclear. */
   function coneNotes() {
-    const active = state.speakers.filter(s => s.active), { driver, count } = state.simulation, notes = [], differ = (a, b) => Math.abs(a / b - 1) > .02;
-    if (driver.sd > 0) for (const s of active) if (differ(s.cone, coneOf(s))) notes.push(s.name + ': its saved cone diameter is ' + fmt(s.cone) + ' mm, but the driver\'s Sd means ' + fmt(coneOf(s)) + ' mm. The driver\'s value is used');
-    if (!response.last) return notes; // with an estimate each cone counts with its own size
-    if (active.some(s => differ(s.cone, active[0].cone))) notes.push('The driving speakers were entered with different cones. The driver simulation covers one type of driver and uses its Sd for all of them');
-    if (active.length !== count) notes.push('The model has ' + active.length + ' driving speaker' + (active.length === 1 ? '' : 's') + ', the driver simulation ' + count + '. All results use ' + count);
+    const notes = [], differ = (a, b) => Math.abs(a / b - 1) > .02;
+    for (const s of driving()) if (s.driver.sd > 0 && differ(s.cone, coneOf(s))) notes.push(s.name + ': its saved cone diameter is ' + fmt(s.cone) + ' mm, but the driver\'s Sd means ' + fmt(coneOf(s)) + ' mm. The driver\'s value is used');
+    for (const s of leftOut()) notes.push(s.name + ' is left out. ' + faultOf(s).slice(0, -1));
     return notes;
   }
   /* The outside mouth acts as flanged when it sits at the back panel's outer face or recessed within the panel;
@@ -875,13 +952,13 @@
     return { ...result, ...(result.error && { straight: -1 }), without: plainOk ? plain.total : NaN, withoutEffective: plainOk ? plain.effective : NaN };
   }
   function solveLength(ports) {
-    const k2 = (2 * Math.PI * state.target / soundSpeed()) ** 2 * state.simulation.compliance;
+    const { compliance } = state.simulation, filled = compliance === 1 ? filling() : null, k2 = volume => (2 * Math.PI * state.target / soundSpeed()) ** 2 * (filled ? SPM.damping.effect(filled, volume / 1000, air(), state.target).compliance : compliance);
     const at = straight => { ports.forEach(p => p.straight = straight); return calculate(ports, geometryError()); };
     // Positive when the ports tune below the target, so they are too long.
-    const residual = m => m.volume > 0 ? k2 * m.volume * 1e6 - m.conductance : NaN;
+    const residual = m => m.volume > 0 ? k2(m.volume) * m.volume * 1e6 - m.conductance : NaN;
     const first = at(0); if (!(first.volume > 0)) return null;
     if (residual(first) > 0)
-      return { straight: -1, effective: ports.length === 1 ? throatArea(ports[0]) / (k2 * first.volume * 1e6) : NaN, total: NaN };
+      return { straight: -1, effective: ports.length === 1 ? throatArea(ports[0]) / (k2(first.volume) * first.volume * 1e6) : NaN, total: NaN };
     let lo = 0, hi = 1, value = residual(at(hi));
     for (let i = 0; i < 24 && value < 0; i++) { lo = hi; hi *= 2; value = residual(at(hi)); }
     if (!(value >= 0)) return null;
@@ -953,24 +1030,47 @@
   function material(color, opacity = 1, roughness = .8, metalness = 0, depthWrite = opacity === 1) {
     return new THREE.MeshStandardMaterial({ color: linear(color), roughness, metalness, transparent: opacity < 1, opacity, side: THREE.DoubleSide, depthWrite, clippingPlanes: planes });
   }
+  const order = SPM.drawOrder.create({ THREE, planes }); // of the see-through faces, for each view
   const wallMat = material(0x8d999d, .32, .42), panelMat = material(0x7f8b8f, .5, .42);
   const edgeMat = new THREE.LineBasicMaterial({ color: linear(0x8fa0a5), transparent: true, opacity: .55, clippingPlanes: planes });
-  const openMat = new THREE.LineBasicMaterial({ color: linear(0xe5534b), depthTest: false, clippingPlanes: planes });
+  const openColor = '#e5534b', openMat = new THREE.LineBasicMaterial({ color: linear(openColor), toneMapped: false, depthTest: false, clippingPlanes: planes });
   // Bias cabinet faces slightly away from coincident port surfaces to prevent depth fighting.
   for (const mat of [wallMat, panelMat]) {
     mat.envMapIntensity = .6; mat.polygonOffset = true; mat.polygonOffsetFactor = 1; mat.polygonOffsetUnits = 1;
   }
   const coneMat = material(0x3b4449, 1, .42, .45), capMat = material(0x465157, 1, .26, .55), rubberMat = material(0x1b1f21, 1, .6), frameMat = material(0x3f474b, 1, .45, .7),
     domeMat = material(0x8f979b, 1, .35, .55), zincMat = material(0xa9b1b3, 1, .32, .85), magnetMat = material(0x26292b, 1, .7, .2), copperMat = material(0xc4703a, 1, .3, .85), clothMat = material(0xb08a4a, 1, .9);
-  const plateMat = material(0x343b3f, 1, .5, .55);
-  /* One material per colored item (port or speaker), kept across redraws. The component chosen in the tree glows a little. */
+  const shellMats = [THREE.BackSide, THREE.FrontSide].map(side => { const m = wallMat.clone(); m.side = side; m.clippingPlanes = planes; return m; }); // of an imported enclosure
+  const plateMat = material(0x343b3f, 1, .5, .55), dampingColor = '#d8b56a', dampingMat = material(dampingColor, .2, .95);
+  /* One material per colored item (port or speaker), kept across redraws. */
   const colorMats = new WeakMap();
-  function colorMat(item) { let m = colorMats.get(item); if (!m) { m = material(item.color, 1, .42, .05); colorMats.set(item, m); } m.color.copy(linear(item.color)); const [kind, i] = component.split(' '); m.emissive.copy(linear(0x2aa3c4)); m.emissiveIntensity = item === { Port: state.ports, Speaker: state.speakers }[kind]?.[i] ? .3 : 0; return m; }
-  /* The recess of a speaker as a faint shell in its color, stronger while the speaker is chosen. */
-  const recessMats = new WeakMap(); function recessMat(item) { let m = recessMats.get(item); if (!m) { m = material(item.color, .16, .6); recessMats.set(item, m); } m.color.copy(linear(item.color)); m.opacity = item === state.speakers[component.split(' ')[1]] && component.startsWith('Speaker') ? .34 : .16; return m; }
+  function colorMat(item) { let m = colorMats.get(item); if (!m) { m = material(item.color, 1, .42, .05); colorMats.set(item, m); } m.color.copy(linear(item.color)); return m; }
+  const seeThroughMats = new WeakMap(); function seeThroughMat(item) { let m = seeThroughMats.get(item); if (!m) { m = material(item.color, .28, .42, .05); seeThroughMats.set(item, m); } m.color.copy(linear(item.color)); return m; }
+  /* The recess of a speaker as a faint shell in its color. */
+  const recessMats = new WeakMap(); function recessMat(item) { let m = recessMats.get(item); if (!m) { m = material(item.color, .16, .6); recessMats.set(item, m); } m.color.copy(linear(item.color)); return m; }
   /* The materials of parts from a file, by color. */
   const fileMats = new Map(); function fileMat(color) { if (!fileMats.has(color)) fileMats.set(color, material(color, 1, .5, .2)); return fileMats.get(color); }
   const model = new THREE.Group(); scene.add(model);
+  /* Draws a component into a group, and marks what it added when it is the chosen one. */
+  function drawPart(key, group, draw) { const n = group.children.length; draw(); if (key === component) group.children.slice(n).forEach(selection.mark); }
+  const selection = SPM.selection.create({
+    THREE, renderer, scene, camera, canvas, planes, color: 0x2aa3c4, started() { controls.enabled = false; flight = null; },
+    moved(at) { const spot = spotOf(component); spot?.set(...at.map((v, k) => Math.abs(v - spot.at[k]) < 1e-6 ? null : Math.round(v * 10) / 10)); refreshLive(); }, // only what moved, so that the other values keep their digits
+    ended() { controls.enabled = true; rebuildInputs(); refresh(); }
+  });
+  /* Where the arrows of a component stand, along which axes they move it, and what a new place changes, with null for what stayed. Places are scene coordinates, or those of the room for an obstruction. */
+  function spotOf(key) {
+    const [kind, i] = key.split(' '), b = state.box, up = v => Math.max(0, v), put = (o, k, v, from = x => x) => { if (v !== null) o[k] = from(v); };
+    if (kind === 'Speaker') { const s = state.speakers[i]; return { at: [s.x, s.h, 0], show: 'XY', set(x, y) { put(s, 'x', x); put(s, 'h', y); } }; }
+    if (kind === 'Port') { const p = state.ports[i]; return { at: [p.x, p.h, -b.d - p.shift], show: 'XYZ', set(x, y, z) { put(p, 'x', x); put(p, 'h', y); put(p, 'shift', z, v => Number((-v - b.d).toFixed(1))); } }; }
+    if (kind === 'Area') {
+      const a = state.areas[i], { lo, hi } = areaBounds(a), at = [0, 1, 2].map(k => (lo[k] + hi[k]) / 2 * (k === 2 ? -1 : 1)), side = a.face === 'Left' || a.face === 'Right', flat = a.face === 'Top' || a.face === 'Bottom', turned = a.face === 'Back' || a.face === 'Left' ? -1 : 1;
+      return { at, show: side ? 'YZ' : flat ? 'XZ' : 'XY', set(x, y, z) { put(a, 'u', side ? z : x, v => Number((turned * (side ? -v - b.d / 2 : v)).toFixed(1)) || 0); put(a, 'v', flat ? z : y, v => up(flat ? -v : v)); } };
+    }
+    if (kind === 'Item' && state.room.on) { const f = state.furniture[i], r = state.room; return { at: [f.x - r.x, f.y + f.h / 2, f.z - r.z], show: 'XYZ', frame: { at: [0, -r.y, -b.d / 2], turn: -r.turn * Math.PI / 180 }, set(x, y, z) { put(f, 'x', x, v => up(v + r.x)); put(f, 'y', y, v => up(v - f.h / 2)); put(f, 'z', z, v => up(v + r.z)); } }; }
+    if (kind === 'Slices') { const { x, h, d } = state.slice, show = (x.on ? 'X' : '') + (h.on ? 'Y' : '') + (d.on ? 'Z' : ''); return show && { at: [x.v, h.v, -d.v], show, set(X, Y, Z) { if (x.on) put(x, 'v', X); if (h.on) put(h, 'v', Y); if (d.on) put(d, 'v', Z, v => -v || 0); } }; }
+    return null;
+  }
   const world = (x, h, d) => new THREE.Vector3(x, h, -d);
   const physical = v => new THREE.Vector3(v.x, v.y, -v.z);
   function wipe() { coneParts.length = 0; while (model.children.length) { const child = model.children[0]; model.remove(child); child.traverse(o => { if (o.geometry && !o.userData.shared) o.geometry.dispose(); }); } }
@@ -1052,18 +1152,22 @@
     skins.forEach((rows, side) => {
       for (let i = 0; i < n; i++) for (let j = 0; j < k; j++) {
         const j1 = (j + 1) % k, a = rows[i] + j, b = rows[i + 1] + j, c = rows[i] + j1, d = rows[i + 1] + j1;
-        if (side === 0) indices.push(a, b, c, c, b, d); else indices.push(a, c, b, c, d, b);
+        if (side === 0) indices.push(a, c, b, c, d, b); else indices.push(a, b, c, c, b, d); // z is turned round above, so this looks away from the wall of the tube
       }
     });
+    const skin = indices.length / 2;
     for (const s of [0, L]) {
       const outer = push(ring(s, true)), inner = push(ring(s, false));
       for (let j = 0; j < k; j++) { const j1 = (j + 1) % k; indices.push(outer + j, outer + j1, inner + j, outer + j1, inner + j1, inner + j); }
     }
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3)); g.setIndex(indices); g.computeVertexNormals();
-    // See-through while the airflow is shown.
-    const mat = colorMat(port); mat.opacity = flow.view.on ? .28 : 1; mat.transparent = flow.view.on; mat.depthWrite = !flow.view.on;
-    add(g, mat, undefined, 'port' + index);
+    const mesh = add(g, colorMat(port), undefined, 'port' + index); if (!flow.view.on) return;
+    // See-through while the airflow is shown: the far side of the tube before the near one, the outer skin around the inner. The whole port is then only sectioned.
+    mesh.layers.set(2); const ends = [2 * skin, indices.length - 2 * skin], { min, max } = (g.computeBoundingBox(), g.boundingBox);
+    addPieces(g, seeThroughMat(port), [[0, skin, 'back'], [...ends, 'back'], [skin, skin, 'front'], [skin, skin, 'back'], [...ends, 'front'], [0, skin, 'front']], { min: min.toArray(), max: max.toArray() });
   }
+  /* The pieces of a see-through part, placed like another object. Without one they share the geometry of a mesh that is in the model already. */
+  function addPieces(geometry, mat, faces, bounds, like) { order.pieces(geometry, mat, faces, bounds).forEach((mesh, i) => { if (like) { mesh.position.copy(like.position); mesh.rotation.copy(like.rotation); } mesh.userData.shared = !like || i > 0; model.add(mesh); }); }
   function holePath(hole, p) {
     const { x, y, rx, ry } = hole;
     if (hole.circle) p.absarc(x, y, rx, 0, Math.PI * 2, true);
@@ -1071,8 +1175,9 @@
     return p;
   }
   /* One wall of the hollow cabinet: the full outer face, the inner face inset by the wall thickness, and the hole
-     linings between them. Walls meet only at the outer and inner box edges, so no face is drawn inside the material. */
-  function rectPanel(x0, x1, y0, y1, outerZ, holes, mat = wallMat) {
+     linings between them. Walls meet only at the outer and inner box edges, so no face is drawn inside the material.
+     wall: { axis, sign, at } of the outer face, see draw-order.js. */
+  function rectPanel(x0, x1, y0, y1, outerZ, holes, wall, mat = wallMat) {
     const t = state.box.t, group = new THREE.Group(), accepted = [];
     for (const hole of holes) {
       const { x, y, rx, ry } = hole;
@@ -1081,20 +1186,20 @@
         accepted.some(o => o.circle && hole.circle ? Math.hypot(o.x - x, o.y - y) < o.rx + rx : Math.abs(o.x - x) < o.rx + rx && Math.abs(o.y - y) < o.ry + ry)) { skippedHoles.push(hole.name); continue; }
       accepted.push(hole);
     }
-    const part = (geometry, z, layer = 0) => { const m = new THREE.Mesh(geometry, mat); m.position.z = z; m.layers.set(layer); group.add(m); };
-    const face = (a, b, c, d, z, cut) => {
+    const inside = { ...wall, at: wall.at - t }, part = (geometry, z, face, layer = 0) => { const m = new THREE.Mesh(geometry, mat); m.position.z = z; m.layers.set(layer); m.userData.face = face; group.add(m); };
+    const face = (a, b, c, d, z, cut, which) => {
       const shape = new THREE.Shape(); shape.moveTo(a, c); shape.lineTo(b, c); shape.lineTo(b, d); shape.lineTo(a, d); shape.closePath();
-      shape.holes = cut.map(hole => holePath(hole, new THREE.Path())); part(new THREE.ShapeGeometry(shape, 48), z);
+      shape.holes = cut.map(hole => holePath(hole, new THREE.Path())); part(new THREE.ShapeGeometry(shape, 48), z, which);
     };
     const lining = (hole, z, length, layer) => {
       const g = new THREE.ExtrudeGeometry(holePath(hole, new THREE.Shape()), { depth: length, bevelEnabled: false, curveSegments: 48 });
-      g.setDrawRange(g.groups[1].start, g.groups[1].count); part(g, z, layer);
+      g.setDrawRange(g.groups[1].start, g.groups[1].count); part(g, z, { ...inside, lining: true }, layer);
     };
-    face(x0, x1, y0, y1, outerZ, accepted); face(x0 + t, x1 - t, y0 + t, y1 - t, t - outerZ, accepted);
+    face(x0, x1, y0, y1, outerZ, accepted, wall); face(x0 + t, x1 - t, y0 + t, y1 - t, t - outerZ, accepted, { ...inside, inner: true });
     for (const hole of accepted) lining(hole, 0, t, hole.lined ? 2 : 0);
     model.add(group); return group;
   }
-  const { coneParts, driverShape, speakerProfile, speakerRadius, drawSpeaker, moveCones } = SPM.speakerModel.create({ THREE, add, colorMat, clamp, coneOf, travelOf: s => travelOf(s), meshOf: s => speakerMeshes.get(s.model), fileMat, recessMat, materials: { rubberMat, capMat, coneMat, frameMat, domeMat, zincMat, magnetMat, copperMat, clothMat } });
+  const { coneParts, driverShape, speakerProfile, speakerRadius, drawSpeaker, moveCones } = SPM.speakerModel.create({ THREE, add, addPieces, colorMat, clamp, coneOf, excursionOf, travelOf: s => travelOf(s), meshOf: s => speakerMeshes.get(s.model), fileMat, recessMat, materials: { rubberMat, capMat, coneMat, frameMat, domeMat, zincMat, magnetMat, copperMat, clothMat } });
   /* Area horizontal center along the axis the face is laid out on (world X, or depth offset from the middle for
      side faces). Entered values are seen from outside the face, so the back and left faces are mirrored. */
   function faceU(a) { return a.face === 'Back' || a.face === 'Left' ? -a.u : a.u; }
@@ -1111,28 +1216,46 @@
     }return { lo, hi };
   }
   function drawCabinet() {
-    const b = state.box;
-    if (state.mesh) { const m = add(state.mesh, wallMat); m.userData.shared = true; if (meshCheck?.open.length) { const lines = new THREE.LineSegments(openEdges, openMat); lines.layers.set(1); lines.userData.shared = true; model.add(lines); } }
-    else {
-      const front = state.speakers.filter(s => s.recess).map(s => ({ name: s.name, x: s.x, y: s.h, rx: speakerRadius(s, 0), ry: speakerRadius(s, 0), circle: true, lined: s.depth > 0 }));
-      const back = state.ports.flatMap(p => { const o = rearOpening(p); return o ? [{ ...o, name: p.name + ' opening' }] : []; });
-      rectPanel(-b.w / 2, b.w / 2, 0, b.h, b.t, front, panelMat).position.z = -b.t;
-      rectPanel(-b.w / 2, b.w / 2, 0, b.h, 0, back, panelMat).position.z = -b.d;
-      for (const [x, outerZ] of [[-b.w / 2, 0], [b.w / 2 - b.t, b.t]]) {
-        const panel = rectPanel(-b.d / 2, b.d / 2, 0, b.h, outerZ, []);
-        panel.rotation.y = Math.PI / 2; panel.position.set(x, 0, -b.d / 2);
+    const b = state.box, walls = { left: { axis: 0, sign: -1, at: b.w / 2 }, right: { axis: 0, sign: 1, at: b.w / 2 }, bottom: { axis: 1, sign: -1, at: 0 }, top: { axis: 1, sign: 1, at: b.h }, back: { axis: 2, sign: -1, at: b.d }, front: { axis: 2, sign: 1, at: 0 } };
+    order.setBox(state.mesh ? null : { d: b.d, t: b.t });
+    drawPart('Cabinet', model, () => {
+      if (state.mesh) {
+        // Only sectioned; drawn as the faces turned away from the camera and those turned toward it.
+        const m = add(state.mesh, wallMat); m.userData.shared = true; m.layers.set(2); for (const [i, shell] of ['back', 'front'].entries()) { const half = add(state.mesh, shellMats[i]); half.userData.shared = true; half.userData.shell = shell; half.layers.set(1); }
+        if (meshCheck?.open.length) { const lines = new THREE.LineSegments(openEdges, openMat); lines.layers.set(1); lines.userData.shared = true; model.add(lines); }
       }
-      for (const [y, outerZ] of [[0, 0], [b.h - b.t, b.t]]) {
-        const panel = rectPanel(-b.w / 2, b.w / 2, -b.t, b.d - b.t, outerZ, []);
-        panel.rotation.x = -Math.PI / 2; panel.position.set(0, y, -b.t);
+      else {
+        const front = state.speakers.filter(s => s.recess).map(s => ({ name: s.name, x: s.x, y: s.h, rx: speakerRadius(s, 0), ry: speakerRadius(s, 0), circle: true, lined: s.depth > 0 }));
+        const back = state.ports.flatMap(p => { const o = rearOpening(p); return o ? [{ ...o, name: p.name + ' opening', lined: true }] : []; });
+        rectPanel(-b.w / 2, b.w / 2, 0, b.h, b.t, front, walls.front, panelMat).position.z = -b.t;
+        rectPanel(-b.w / 2, b.w / 2, 0, b.h, 0, back, walls.back, panelMat).position.z = -b.d;
+        for (const [x, outerZ, wall] of [[-b.w / 2, 0, walls.left], [b.w / 2 - b.t, b.t, walls.right]]) {
+          const panel = rectPanel(-b.d / 2, b.d / 2, 0, b.h, outerZ, [], wall);
+          panel.rotation.y = Math.PI / 2; panel.position.set(x, 0, -b.d / 2);
+        }
+        for (const [y, outerZ, wall] of [[0, 0, walls.bottom], [b.h - b.t, b.t, walls.top]]) {
+          const panel = rectPanel(-b.w / 2, b.w / 2, -b.t, b.d - b.t, outerZ, [], wall);
+          panel.rotation.x = -Math.PI / 2; panel.position.set(0, y, -b.t);
+        }
       }
+      if (!state.mesh) {
+        // Each edge by itself, because its order depends on the two walls it joins.
+        const sides = [[walls.left, walls.right], [walls.bottom, walls.top], [walls.back, walls.front]];
+        for (let along = 0; along < 3; along++) for (const one of sides[(along + 1) % 3]) for (const two of sides[(along + 2) % 3]) {
+          const ends = sides[along].map(end => { const p = [0, 0, 0]; for (const f of [one, two, end]) p[f.axis] = f.sign * f.at; return new THREE.Vector3(...p); });
+          const edge = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(ends), edgeMat); edge.layers.set(1); edge.userData.edge = [one, two]; model.add(edge);
+        }
+      }
+    });
+    state.speakers.forEach((s, i) => drawPart('Speaker ' + i, model, () => drawSpeaker(s, i)));
+    state.areas.forEach((a, i) => drawPart('Area ' + i, model, () => drawArea(a, i)));
+    drawPart('Damping', model, drawDamping);
+  }
+  /* Each layer of damping material as a faint block. */
+  function drawDamping() {
+    for (const { lo, hi } of filling()?.layers ?? []) {
+      const at = [0, 1, 2].map(k => (lo[k] + hi[k]) / 2), g = new THREE.BoxGeometry(...[0, 1, 2].map(k => hi[k] - lo[k])); addPieces(g, dampingMat, [[0, 36, 'back'], [0, 36, 'front']], { min: [lo[0], lo[1], -hi[2]], max: [hi[0], hi[1], -lo[2]] }, { position: world(...at), rotation: new THREE.Euler() });
     }
-    if (!state.mesh) {
-      const edges = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(b.w, b.h, b.d)), edgeMat);
-      edges.position.set(0, b.h / 2, -b.d / 2); edges.layers.set(1); model.add(edges);
-    }
-    state.speakers.forEach(drawSpeaker);
-    state.areas.forEach(drawArea);
   }
   /* Areas are display only: a plate standing 2 mm proud of an unbroken wall, extended inward by its depth. */
   function drawArea(a, i) {
@@ -1179,12 +1302,12 @@
       part(new THREE.Mesh(new THREE.BoxGeometry(b.w * .9, plate, b.d * .9), standMat), 0, -r.y + plate / 2, -b.d / 2, roomGroup);
       part(new THREE.Mesh(new THREE.BoxGeometry(b.w * .28, r.y - plate, b.d * .28), standMat), 0, -(r.y - plate) / 2, -b.d / 2, roomGroup);
     }
-    for (const f of state.furniture) {
+    state.furniture.forEach((f, k) => drawPart('Item ' + k, inner, () => {
       const box = new THREE.BoxGeometry(f.w, f.h, f.l), mat = f.absorb >= 25 ? softMat : hardMat; part(new THREE.Mesh(box, mat), f.x, f.y + f.h / 2, f.z, inner);
       part(new THREE.LineSegments(new THREE.EdgesGeometry(box), roomLineMat), f.x, f.y + f.h / 2, f.z, inner);
       const leg = Math.min(50, f.w / 4, f.l / 4); // legs are display only
       if (f.y > 0) for (const i of [-1, 1]) for (const j of [-1, 1]) part(new THREE.Mesh(new THREE.BoxGeometry(leg, f.y, leg), mat), f.x + i * (f.w / 2 - leg), f.y / 2, f.z + j * (f.l / 2 - leg), inner);
-    }
+    }));
     if (!validBox() || roomError()) return;
     // Dimension lines to the closer wall of each horizontal pair.
     const gaps = cabinetGaps();
@@ -1206,6 +1329,17 @@
       while ((hit = placed.find(q => Math.abs(q.x - x) < 160 && Math.abs(q.y - y) < 26))) y = hit.y + 26.5; // half a pixel more, or rounding could repeat this for ever
       placed.push({ x, y }); label.style.transform = 'translate(-50%, -50%) translate(' + x.toFixed(1) + 'px,' + y.toFixed(1) + 'px)';
     }
+  }
+  /* What the colors on the model mean, for what is visible at the moment. Rebuilt only when that changes. */
+  let legendKey = '';
+  function showLegend() {
+    const recesses = state.speakers.filter(s => s.recess && s.outline && s.depth > 0).map(s => s.color), items = []; // name, swatch colors, kind of swatch
+    if (noiseView.group.visible && noiseView.group.children.length) items.push(['Noise of the port. A stronger color means louder', [SPM.noiseView.color], 'fade']);
+    if (sectionLabels.length && !sound.on) items.push(['Air speed in the port', ['ok', 'warn', 'bad'], 'speed']);
+    if (filling()) items.push(['Damping material', [dampingColor], 'shell']);
+    if (recesses.length) items.push(['Speaker recess', [...new Set(recesses)], 'shell']); if (state.mesh && meshCheck?.open.length) items.push(['Open edge of the enclosure mesh', [openColor], 'line']);
+    const key = JSON.stringify(items); if (key === legendKey) return; legendKey = key; const list = clear('modelLegend'); list.hidden = !items.length;
+    for (const [name, colors, kind] of items) { const row = node('li'), swatches = node('span', 'swatches ' + kind); for (const c of colors) { const i = node('i'); if (kind === 'speed') { i.className = c; i.textContent = { ok: 'low', warn: 'moderate', bad: 'high' }[c]; } else i.style.color = c; swatches.append(i); } row.append(swatches, node('span', '', name)); list.append(row); }
   }
   function validBox() { const b = state.box; return !!state.mesh || Math.min(b.w, b.h, b.d) > 2 * b.t; }
   function pointSegmentDistance(x, y, ax, ay, bx, by) {
@@ -1229,10 +1363,15 @@
     if (len <= from) return 0;
     const a = r0 + (r1 - r0) * from / len; return Math.PI * (len - from) * (a * a + a * r1 + r1 * r1) / 3;
   }
-  /* Volume a speaker moves to each side of its middle, m³. With driver data, the drivers of the simulation are spread over the speakers that drive the ports. */
-  function swept(s, frequency) { const each = response.last ? state.simulation.count / Math.max(1, state.speakers.filter(o => o.active).length) : 1; return each * Math.PI * (coneOf(s) / 2000) ** 2 * travelOf(s, frequency) / 1000; }
+  /* Volume a speaker moves to each side of its middle, m³. Different drivers move out of step:
+     then it is the part in step with the flow of all cones together, negative for a cone that works against it. The parts add up to that flow. */
+  function swept(s, frequency) {
+    const { groups } = response.last?.result.system ?? {}, i = kindOf(s);
+    if (groups && i >= 0 && frequency > 0) { const r = responseAt(frequency), [a, b] = r.cones[i].flow, [x, y] = r.coneFlow; return (a * x + b * y) / Math.hypot(x, y) * Math.SQRT2 / r.w / groups[i].count; }
+    return Math.PI * (coneOf(s) / 2000) ** 2 * travelOf(s, frequency) / 1000;
+  }
   function peakFlow(speakers, frequency) {
-    const displacement = speakers.filter(s => s.active).reduce((sum, s) => sum + swept(s, frequency), 0);
+    const displacement = speakers.reduce((sum, s) => sum + swept(s, frequency), 0);
     return 2 * Math.PI * frequency * displacement;
   }
   /* Area of a port cross-section (from sectionFrame) that lies inside the bounds. */
@@ -1310,13 +1449,13 @@
       }
       volume -= displacement / 1e6;
     }
-    const fb = volume > 0 ? soundSpeed() / (2 * Math.PI) * Math.sqrt(conductance / (volume * state.simulation.compliance * 1e6)) : NaN;
-    return { volume, L, le, fb, ports: each, conductance };
+    const { compliance } = state.simulation, tune = c => soundSpeed() / (2 * Math.PI) * Math.sqrt(conductance / (volume * c * 1e6)), filled = volume > 0 ? filling() : null, soft = filled && SPM.damping.settle(filled, volume / 1000, air(), tune, compliance === 1 ? null : compliance);
+    return { volume, L, le, fb: volume > 0 ? tune(soft?.compliance ?? compliance) : NaN, ports: each, conductance, filling: soft };
   }
   /* What the tolerance of the entries does to volume, tuning and lengths. Each size is moved up once: the effect of half a millimetre is in proportion. */
   let sizesKept = null;
   function sizeErrors() {
-    const { simulation: s, box: b, speakers, ports, room } = state, key = JSON.stringify([b, speakers, ports, room, state.furniture, state.meshName, s.tolerance, s.compliance, s.air, s.driver.source]); if (sizesKept?.key === key) return sizesKept.value;
+    const { simulation: s, box: b, speakers, ports, room } = state, key = JSON.stringify([b, speakers, ports, room, state.furniture, state.meshName, s.tolerance, s.compliance, state.damping, s.air, s.driver.source]); if (sizesKept?.key === key) return sizesKept.value;
     const tol = un.tolerances(s.tolerance, s.driver.source), d = tol.dimension, all = () => { const m = calculate(); return { volume: m.volume, fb: m.fb, le: m.ports.map(p => p.le), pipe: ports.map(p => pipeResonance(p)) }; }, base = all(), moves = [];
     const move = (name, object, key, by = d) => { const was = object[key]; object[key] = was + by; moves.push([name, all()]); object[key] = was; };
     if (d > 0) {
@@ -1332,7 +1471,7 @@
     // The fitted end correction of a rounded end, in mm of effective length: at throat area, and as physical length for the pipe resonance.
     const rounded = (p, share) => un.rss(mouths(p).map((x, i) => edges(p)[i][0] > 0 ? un.models.roundedEnd.low * Math.sqrt(x.area / Math.PI) * share(x) : 0)), ofEnds = off => off > 0 ? [{ name: 'Rounded ends', low: off, high: off }] : [];
     const leEnds = ports.map((p, i) => 100 * rounded(p, x => throatArea(p) / x.area) / base.le[i]), shares = ports.map((p, i) => throatArea(p) / base.le[i]), fbEnds = un.rss(leEnds.map((x, i) => x * shares[i] / 2)) / shares.reduce((a, b) => a + b, 0);
-    const volume = un.combine(state.mesh ? un.models.meshVolume : un.models.volume, [...inputs(x => x.volume), ...left(tol.volume)]), fb = un.combine(un.models.tuning, [...inputs(x => x.fb), ...left(tol.volume / 2), ...ofEnds(fbEnds)]);
+    const volume = un.combine(state.mesh ? un.models.meshVolume : un.models.volume, [...inputs(x => x.volume), ...left(tol.volume)]), fb = un.combine(filling() ? un.models.filledTuning : un.models.tuning, [...inputs(x => x.fb), ...left(tol.volume / 2), ...ofEnds(fbEnds)]);
     const ducts = change => ports.map(p => duct({ ...p, ...change(p) })), pair = make => [-d, d].map(by => ducts(p => make(p, by)));
     const portMoves = d > 0 ? [{ name: 'Port size', pair: pair((p, by) => isRect(p) ? { rw: p.rw + by, rh: p.rh + by } : { r: Math.max(.1, p.r + by) }) }, { name: 'Port length', pair: pair((p, by) => ({ straight: Math.max(0, p.straight + by) })) }] : [];
     const value = { volume, fb, le: ports.map((_, i) => un.combine(un.models.effectiveLength, [...inputs(x => x.le[i]), ...ofEnds(leEnds[i])])), pipe: ports.map((p, i) => un.combine(un.models.pipe, [...inputs(x => x.pipe[i]), ...ofEnds(100 * rounded(p, () => 1) * 2 * base.pipe[i] / soundSpeed())])), forResponse: { volumeError: Math.max(volume.low, volume.high), portMoves, tuningLabel: fb } };
@@ -1551,7 +1690,7 @@
     }));
     const air = (r.w * r.l * r.h - itemVolume()) / 1e9, decay = decayTime();
     c.append(node('h3', '', 'Air and decay')); table(c, [['Air volume', fmt(air) + ' m³'], ['Decay time, 60 dB', L(decay, 2, ' s', models.decay)], ['Separate modes matter below', L(2000 * Math.sqrt(decay / air), 0, ' Hz', models.schroeder)]]);
-    const cones = state.speakers.filter(s => s.active), driver = (cones.length ? cones : state.speakers).reduce((best, s) => !best || coneOf(s) > coneOf(best) ? s : best, null);
+    const cones = inUse(), driver = (cones.length ? cones : state.speakers.filter(s => s.recess)).reduce((best, s) => !best || coneOf(s) > coneOf(best) ? s : best, null);
     if (driver) {
       const point = { x: driver.x, y: driver.h, z: 0 };
       c.append(node('h3', '', 'Wall gain at ' + driver.name));
@@ -1572,7 +1711,7 @@
   const freshSolution = () => flow.view.result && !flow.view.stale ? flow.view.result : null, soundAngle = () => (state.simulation.space === 'Free-standing' ? 4 : 2) * Math.PI;
   /* Loss of each port at high air speed as the solution has it, beyond what the still-air model already counts. */
   function solvedLosses() {
-    const r = freshSolution(); if (!r) return null; const { air, ports, box } = r.spec, w = 2 * Math.PI * r.frequency;
+    const r = freshSolution(); if (!r || buriedPorts().length) return null; const { air, ports, box } = r.spec, w = 2 * Math.PI * r.frequency;
     return { frequency: r.frequency, losses: flow.facts(r).map((q, i) => { const p = ports[i], z = SPM.port.portResponse(SPM.portShape.duct(p, { flanged: p.shift <= 0 && p.shift >= -box.t }), w, air), area = throatArea(p) / 1e6, factor = SPM.port.lossFactor(q.resistance - (z.impedance[0] - z.radiation), area, q.amplitude, air); return { factor: Math.max(0, factor), found: factor > 0, area }; }) };
   }
   /* What the entries add to the error of a solution, whose cones move as they say: as for the air speed without one. */
@@ -1583,7 +1722,7 @@
     const r = freshSolution(); if (!r?.peaks[i]?.length) return null; const p = r.spec.ports[i], rows = SPM.noise.filled(r.peaks[i]), names = SPM.portShape.sectionOf(p, rows[0].length), L = portLength(p), s = noiseView.of(r, soundAngle()), out = {};
     names.forEach((name, b) => { const at = out[name] ||= { local: 0, mean: 0, noise: s.section(i, name) }; rows.forEach((row, k) => { if (row[b] > at.local) { at.local = row[b]; at.mean = Math.abs(r.flows[i][k]) / (areaAt(L * (b + .5) / names.length, p) / 1e6); } }); }); return out;
   }
-  let sectionMarks = true, sectionLabels = []; try { sectionMarks = localStorage.getItem('sectionMarks') !== 'off'; } catch { }
+  let sectionMarks = false, sectionLabels = []; try { sectionMarks = localStorage.getItem('sectionMarks') === 'on'; } catch { }
   /* Air speed written at each section of the active port, while the airflow view is on. */
   function markSections(list, error, caption) {
     clear('sectionLabels'); sectionLabels = []; if (!sectionMarks || !flow.view.on) return; const p = state.port;
@@ -1593,13 +1732,14 @@
   function showSolution() {
     const L = (most, unit, model) => (value, i = 0) => labelled(value, most, unit, un.combine(model, solvedInputs(i))); flow.drawResults(clear('flowOut'), { speed: L(1, ' m/s', un.models.solvedFlow), local: L(1, ' m/s', un.models.solvedLocal), pressure: L(0, ' Pa', un.models.solvedFlow), reynolds: L(0, '', un.models.solvedFlow), text: i => un.text(un.combine(un.models.solvedFlow, solvedInputs(i))) });
     const r = flow.view.result, found = solvedLosses(), driver = !plugged() && response.last, volts = state.simulation.voltage; response.withLosses(found); if (found) table($('flowOut'), found.losses.map((l, i) => [(found.losses.length > 1 ? state.ports[i].name + ': l' : 'L') + 'oss factor of the port', l.found ? labelled(l.factor, 2, '', un.combine(un.models.solvedLoss, lastErrors.fb.parts.filter(p => p.name !== 'Model'))) : 'too small to tell']));
+    if (r && !flow.view.stale && buriedPorts().length) note($('flowOut'), 'A port mouth lies in the damping material. What the material holds back there is not a loss of the port, so no loss factor is given.');
     const flowAt = v => { const x = SPM.box.respond({ ...driver.result.system, losses: found?.losses }, r.frequency, v); return Math.hypot(...x.portFlow); }, base = r && driver ? flowAt(volts) : 1;
-    if (r && !flow.view.stale && !driver) note($('flowOut'), 'Without driver data the cones are moved by their full travel at this frequency. Near the tuning a real driver moves far less, so real speeds are usually lower.');
+    if (r && !flow.view.stale && !driver) note($('flowOut'), 'Without a calculated response the cones are moved by their full travel at this frequency. Near the tuning a real driver moves far less, so real speeds are usually lower.');
     noiseView.draw(clear('noiseOut'), { result: r, shown: flow.view.on, stale: flow.view.stale, angle: soundAngle(), error: noiseError(), flowError: un.combine(un.models.solvedFlow, solvedInputs(0)), drive: driver ? { unit: 'V', now: volts, title: 'the voltage, with the calculated losses', factor: v => flowAt(v) / base } : { unit: '% of the entered travel', now: 100, title: 'the cone travel', factor: v => v / 100 } });
   }
   let lastErrors = null; // kept while a slider moves
   function showResults(live) {
-    labels.hide(); const m = calculate(), errors = live === true && lastErrors ? lastErrors : lastErrors = sizeErrors(), b = state.box, many = state.ports.length > 1;
+    labels.hide(); const m = calculate(); showDamping(m); const errors = live === true && lastErrors ? lastErrors : lastErrors = sizeErrors(), b = state.box, many = state.ports.length > 1;
     const t = clear('tuning'), c = clear('clearances'), v = clear('velocity'), l = clear('lengthOut');
     // The length solve runs the full volume calculation many times, so live edits reuse the last result.
     if (live !== true) lastLength = lengthResult();
@@ -1607,7 +1747,7 @@
     if (result) {
       const ok = result.straight >= 0, plainOk = result.without >= 0;
       // f ∝ 1/√L: a tuning that is off by a factor k needs an effective length k² times this one, and the straight part takes up the whole difference.
-      const { low, high } = errors.fb, need = effective => un.combine({ ...un.models.tuning, unit: 'mm', low: effective * (1 - Math.max(0, 1 - low / 100) ** 2), high: effective * ((1 + high / 100) ** 2 - 1), from: 'The range of lengths that follows from the error of the tuning. ' + un.models.tuning.from }), length = (v, effective) => labelled(v, 1, ' mm', need(effective));
+      const { low, high } = errors.fb, model = filling() ? un.models.filledTuning : un.models.tuning, need = effective => un.combine({ ...model, unit: 'mm', low: effective * (1 - Math.max(0, 1 - low / 100) ** 2), high: effective * ((1 + high / 100) ** 2 - 1), from: 'The range of lengths that follows from the error of the tuning. ' + model.from }), length = (v, effective) => labelled(v, 1, ' mm', need(effective));
       table(l, [['Without flares, physical', plainOk ? length(result.without, result.withoutEffective) : 'Infeasible'],
       ['Without flares, effective', plainOk ? length(result.withoutEffective, result.withoutEffective) : 'Infeasible'],
       ['With selected flares, physical', ok ? length(result.total, result.effective) : 'Infeasible'],
@@ -1622,6 +1762,7 @@
         'Net volume must be positive. For a rectangular cabinet, each dimension must exceed twice the wall thickness. For a mesh, enter its interior volume.', 'error');
     } else {
       table(t, [['Tuning', labelled(m.fb, 1, ' Hz', errors.fb)], ['Net enclosure volume', labelled(m.volume, 2, ' L', errors.volume)]]);
+      const buried = buriedPorts(); if (buried.length) note(t, buriedText(buried), 'error');
       state.ports.forEach((p, i) => {
         const inner = pathAt(portLength(p), p).p;
         if (many) t.append(node('h3', '', p.name));
@@ -1666,7 +1807,7 @@
     const unknown = state.mesh && live === true;
     if (state.mesh) { if (unknown) rows.push(['Port to mesh', 'Updates when the edit is finished']); else least('Port to mesh', r => r.mesh); }
     else for (const [label, key] of [['Ceiling to port', 'ceiling'], ['Floor to port', 'floor'], ['Nearest side wall to port', 'side'], ['Port to front panel', 'front'], ['Port to back wall', 'back']]) least(label, r => r[key]);
-    state.speakers.forEach((s, i) => { if (s.recess) least('Port to ' + s.name + ' recess', r => r.speakers[i], b.goal, 'collides'); else rows.push(['Port to ' + s.name + ' recess', 'No recess']); });
+    state.speakers.forEach((s, i) => { if (s.recess) least('Port to ' + s.name + ' recess', r => r.speakers[i], b.goal, 'collides'); });
     let portsOverlap = false;
     for (let i = 0; i < state.ports.length; i++) for (let j = 0; j < i; j++) {
       const gap = portGap(state.ports[i], state.ports[j]); const error = clearanceLabel(gap, measures[i], measures[j]); portsOverlap ||= gap < 0; if (gap < tightest.value) tightest = { value: gap, error };
@@ -1688,12 +1829,11 @@
     if (web < 0) note(c, 'A back opening overlaps an additional area. Tuning is unaffected, because areas are treated as wall.', 'error');
     notes(c, 'clearances', ['Clearances sample the port outer skin at 24 points or more per ring and up to 500 axial intervals. Wall checks exclude the rear-panel entry. Goal: ' + fmt(b.goal) + ' mm. Mesh holes remain open in distance checks.',
       'Sampling can miss narrow collisions with corners and edges. The label beside each distance is how much nearer the skin can come between two points. Verify tight fits in CAD or on the physical parts.'], clearanceEquations);
-    note(v, 'Select the speakers that drive the ports.');
-    state.speakers.forEach(s => check(v, s.name, s.active, x => { s.active = x; rebuildInputs(); }));
+    const names = inUse().map(s => s.name); note(v, names.length ? 'Driven by ' + names.join(', ') + '. To change this, use Drives the box on a speaker under Components.' : idle);
     for (const text of coneNotes()) note(v, text + '.', 'error');
     /* With the driver entered: the highest speed of the sweep, for each port where it occurs. Otherwise full cone travel at the tuning. */
-    const f = m.fb, sim = response.last, fromSweep = !!sim && !plugged(), why = plugged() ? 'The enclosure is set to ' + state.simulation.kind.toLowerCase() + ', so the ports are closed.' : 'A valid tuning estimate is required.';
-    const drivenAt = fromSweep ? sim.sum.port : null, valid2 = Number.isFinite(f) && !plugged(), rough = un.combine(un.models.airSpeedRough, errors.fb.parts.filter(p => p.name !== 'Model'));
+    const f = m.fb, sim = response.last, fromSweep = !!sim && !plugged(), why = plugged() ? 'The enclosure is set to ' + state.simulation.kind.toLowerCase() + ', so the ports are closed.' : names.length ? 'A valid tuning estimate is required.' : ''; // without a speaker it is said above
+    const drivenAt = fromSweep ? sim.sum.port : null, valid2 = Number.isFinite(f) && !plugged() && names.length > 0, rough = un.combine(un.models.airSpeedRough, errors.fb.parts.filter(p => p.name !== 'Model'));
     const U = valid2 ? peakFlow(state.speakers, f) : NaN, driven = drivenAt?.length === state.ports.length, unit = m.ports.map(q => U * q.conductance / m.conductance);
     const flows = driven ? drivenAt.map((x, i) => x.peak * Math.min(...sim.result.system.ducts[i].segments.map(s => s.area))) : unit, speedLabel = i => driven ? [sim.errors.labels.port[i].peak] : [rough, { caption: 'rough estimate' }], caption = driven ? undefined : 'rough estimate';
     const throats = state.ports.map((p, i) => flows[i] / (throatArea(p) / 1e6)), fastest = Math.max(...throats), first = throats.indexOf(fastest);
@@ -1701,10 +1841,10 @@
     showRoom(m, valid2 ? flows : null, live, speedLabel); setSound(m); flow.view.tuning = m.fb; flow.update(live); if (live !== true) showSolution();
     headline([['Tuning', m.fb, 1, 'Hz', '', errors.fb], ['Net volume', m.volume > 0 ? m.volume : NaN, 2, 'L', '', errors.volume], [driven ? 'Highest port air speed' : 'Port air speed', valid2 ? fastest : NaN, 1, 'm/s', valid2 ? speedKind(fastest) : '', speedLabel(Math.max(0, first))[0], caption],
     ['Tightest port clearance', tightest.value < 0 ? 'Overlap' : tightest.value, 1, 'mm', !Number.isFinite(tightest.value) ? '' : tightest.value >= b.goal ? 'ok' : tightest.value >= b.goal / 2 ? 'warn' : 'bad', tightest.error]]);
-    if (!valid2) { markSections([]); note(v, why, 'error'); return; }
+    if (!valid2) { markSections([]); if (why) note(v, why, 'error'); return; }
     const p = state.port, own = state.activePort, [inner, outer] = mouths(p), ratio = x => x.area / throatArea(p), nu = air().viscosity / air().density, size = ([w, h]) => isRect(p) ? fmt(2 * w) + ' × ' + fmt(2 * h) + ' mm' : fmt(2 * w) + ' mm', label = speedLabel(own)[0];
     if (driven) note(v, 'From the driver at ' + state.simulation.voltage + ' V, at the frequency where the air is fastest.' + (live === true ? ' Updates when the edit is finished.' : ''));
-    else note(v, 'Rough estimate: takes the ports to move as much air as the cones at full travel. Near the tuning at high level they can move several times more. Enter the driver under Physics for a calculated speed.');
+    else { if (response.lacking && names.length) note(v, 'Driver simulation: ' + response.lacking, 'error'); note(v, 'Rough estimate: takes the ports to move as much air as the cones at full travel. Near the tuning at high level they can move several times more. Enter the driver under Physics for a calculated speed.'); }
     table(v, [['Frequency' + (driven ? ' of the highest speed' : ' (tuning)'), driven ? fmt(drivenAt[own].f, 0) + ' Hz' : labelled(f, 1, ' Hz', errors.fb)]]);
     if (many) {
       table(v, state.ports.map((q, i) => [q.name + ' throat, ' + fmt(m.ports[i].conductance / m.conductance * 100, 0) + '% of flow', speedValue(throats[i], ...speedLabel(i).map((x, k) => k ? x.caption : x))]));
@@ -1750,8 +1890,8 @@
     meshPrepare(state.mesh);
     if (live !== true) buildPosition();
     // Draw first: drawing records holes it could not place, which the results report.
-    wipe(); skippedHoles = [];
-    if (validBox()) { drawCabinet(); state.ports.forEach(drawPort); }
+    wipe(); selection.clear(); skippedHoles = [];
+    if (validBox()) { drawCabinet(); state.ports.forEach((p, i) => drawPart('Port ' + i, model, () => drawPort(p, i))); }
     if (roomInputs.x) { roomInputs.x.setRangeMax(state.room.w); roomInputs.z.setRangeMax(state.room.l); }
     for (const [size, input] of itemInputs) input.setRangeMax(state.room[size]);
     if (live !== true) response.update(); drawRoom(); showResults(live); if (live !== true) { showComponent(); history.record(); showHistory(); } $('roomView').hidden = !state.room.on;
@@ -1759,7 +1899,8 @@
     if (live !== true && dimensions !== fittedDimensions) setView([viewDirection.x, viewDirection.y, viewDirection.z]);
     wallMat.opacity = state.box.opacity; wallMat.transparent = state.box.opacity < 1; wallMat.depthWrite = state.box.opacity >= 1;
     panelMat.opacity = Math.min(1, state.box.opacity + .2); panelMat.transparent = panelMat.opacity < 1; panelMat.depthWrite = panelMat.opacity >= 1;
-    applyClip(); showPlayback(); dirty = true;
+    for (const m of shellMats) { m.opacity = wallMat.opacity; m.transparent = wallMat.transparent; m.depthWrite = wallMat.depthWrite; }
+    applyClip(); selection.place(picking ? null : spotOf(component)); showPlayback(); noteDriver(); dirty = true;
   }
   const target = new THREE.Vector3(0, 211, -113); let viewDirection = new THREE.Vector3(1, .55, 1), fittedDimensions = '';
   const calm = matchMedia('(prefers-reduced-motion: reduce)');
@@ -1802,20 +1943,27 @@
     let stamp = 0; for (const x of new Int32Array(positions.buffer)) stamp = Math.imul(stamp ^ x, 16777619) + 1 | 0; const mesh = { positions, stamp, min: [min.x, min.y, -max.z], max: [max.x, max.y, -min.z] }; solverMeshes.set(g, mesh); return mesh;
   }
   function flowProblem(cells) {
-    const b = state.box, m = calculate(), f = flow.view.frequency ?? m.fb, fail = error => ({ error }), active = state.speakers.filter(s => s.active);
+    const b = state.box, m = calculate(), f = flow.view.frequency ?? m.fb, fail = error => ({ error }), active = inUse();
     if (plugged()) return fail('The enclosure is set to ' + state.simulation.kind.toLowerCase() + ', so the ports are closed.'); if (!(m.volume > 0) || !Number.isFinite(m.fb)) return fail('A valid tuning estimate is required.');
-    if (!active.length || !(active.reduce((sum, s) => sum + swept(s, f), 0) > 0)) return fail('Select a speaker with excursion under Air velocity.'); if (state.mesh && !meshCheck.sealed) return fail('The enclosure mesh is not closed, so the solver cannot tell inside from outside.'); if (state.mesh && meshCheck.triangles > MOST_SOLVED) return fail('The solver takes enclosure meshes of up to ' + MOST_SOLVED.toLocaleString('en') + ' triangles.');
+    if (!active.length) return fail(idle); const bad = active.filter(faultOf); if (bad.length) return fail(bad.map(s => s.name + ': ' + faultOf(s)).join(' ') + ' No other speaker drives the box.'); if (!(active.reduce((sum, s) => sum + swept(s, f), 0) > 0)) return fail(idle); if (state.mesh && !meshCheck.sealed) return fail('The enclosure mesh is not closed, so the solver cannot tell inside from outside.'); if (state.mesh && meshCheck.triangles > MOST_SOLVED) return fail('The solver takes enclosure meshes of up to ' + MOST_SOLVED.toLocaleString('en') + ' triangles.');
     const shut = state.room.on && roomError(); if (shut) return fail(shut); if (state.ports.some(p => p.angle && p.radius <= bendHalf(p) + p.thick)) return fail('A bend is too tight: the port runs into itself.');
     // A recess is two stretches, split at depth outer, each going evenly from one radius to another.
     const cut = s => s.recess && s.depth > 0, recesses = state.speakers.filter(cut).map(s => { const two = s.shape === 'Two cylinders', a = s.diam / 2, c = s.shape === 'Cylinder' ? a : s.rear / 2; return { x: s.x, h: s.h, depth: s.depth, outer: two ? s.outerDepth : s.depth, radii: [a, two ? a : c, c, c] }; });
     const cones = active.map(s => ({ x: s.x, h: s.h, front: coneOf(s) / 2, rear: Math.max(b.t, cut(s) ? s.depth : 0), back: cut(s) ? speakerRadius(s, s.depth) : coneOf(s) / 2, flow: 2 * Math.PI * f * swept(s, f) })), pushed = cones.reduce((sum, c) => sum + c.flow, 0) * portShare(f, m.fb), speed = Math.max(.5, ...state.ports.map((p, i) => pushed * m.ports[i].conductance / m.conductance / (throatArea(p) / 1e6)));
-    const { w, l, h, x, y, z, turn } = state.room, port = ({ color, ...p }) => p; // a color does not make a solution old
-    return { spec: { box: { w: b.w, h: b.h, d: b.d, t: b.t }, ports: state.ports.map(port), recesses, solids: state.areas.filter(a => a.depth > 0).map(a => { const { lo, hi } = areaBounds(a); return { lo, hi }; }), cones, room: state.room.on ? { w, l, h, x, y, z, turn, items: state.furniture.map(itemBounds) } : null, mesh: state.mesh && solverMesh(state.mesh), volume: m.volume / 1000, compliance: state.simulation.compliance, ql: response.last ? response.last.result.system.ql : null, tuning: m.fb, frequency: f, speed, cells, air: air() } };
+    const { w, l, h, x, y, z, turn } = state.room, filled = filling(), port = ({ color, ...p }) => p; // a color does not make a solution old
+    return { spec: { box: { w: b.w, h: b.h, d: b.d, t: b.t }, ports: state.ports.map(port), recesses, solids: state.areas.filter(a => a.depth > 0).map(a => { const { lo, hi } = areaBounds(a); return { lo, hi }; }), cones, room: state.room.on ? { w, l, h, x, y, z, turn, items: state.furniture.map(itemBounds) } : null, mesh: state.mesh && solverMesh(state.mesh), volume: m.volume / 1000, compliance: m.filling?.compliance ?? state.simulation.compliance, ...(filled && { damping: { resistivity: filled.properties.resistivity, layers: filled.layers.map(({ lo, hi }) => ({ lo, hi })), qa: m.filling.qa } }), ql: response.last ? response.last.result.system.ql : null, tuning: m.fb, frequency: f, speed, cells, air: air() } };
   }
-  const flow = SPM.flowReplay.create({ THREE, $, node, button, note, table, fmt, clamp, scene, planes, colors: flowColors, viewPanel, playbackControl, problem: flowProblem, throat: () => state.activePort, error: errorOf(un.combine(un.models.solvedFlow)), cone: moveCones, changed: () => { showResults(); showPlayback(); }, redraw: () => { dirty = true; }, showPlayback: () => showPlayback() });
-  const noiseView = SPM.noiseView.create({ $, node, note, notes, table, fmt, THREE, scene, errorOf, labelled, pathAt, redraw: () => { dirty = true; } });
+  /* Asks before a run that leaves a speaker out, with the reason; start runs it. */
+  function confirmRun(start) {
+    const out = leftOut(); if (!out.length) { start(); return; } const box = $('askDialog'), close = () => { box.replaceChildren(); if (box.close && box.open) box.close(); }, one = out.length === 1, list = node('ul'), actions = node('div', 'buttons');
+    for (const s of out) { const row = node('li'); row.append(node('strong', '', s.name), node('p', 'error', faultOf(s))); list.append(row); }
+    button(actions, one ? 'Run without it' : 'Run without them', () => { close(); start(); }).className = 'active'; button(actions, 'Enter the missing values', () => { close(); choose('Speaker ' + state.speakers.indexOf(out[0])); showTab(1); }); button(actions, 'Cancel', close);
+    box.replaceChildren(node('h2', '', one ? 'Run the solver without this speaker?' : 'Run the solver without these speakers?'), list, node('p', '', (one ? 'It will be skipped: its cone stands still and moves' : 'They will be skipped: their cones stand still and move') + ' no air. ' + (one ? 'Its body' : 'Their bodies') + ' still take' + (one ? 's' : '') + ' up room in the box.'), node('p', '', 'The solver will use ' + inUse().map(s => s.name).join(', ') + '.'), actions); if (box.showModal && !box.open) box.showModal();
+  }
+  const flow = SPM.flowReplay.create({ THREE, $, node, button, note, table, fmt, clamp, scene, planes, order, colors: flowColors, viewPanel, playbackControl, problem: flowProblem, confirm: confirmRun, throat: () => state.activePort, error: errorOf(un.combine(un.models.solvedFlow)), cone: moveCones, changed: () => { showResults(); showPlayback(); }, redraw: () => { dirty = true; }, showPlayback: () => showPlayback() });
+  const noiseView = SPM.noiseView.create({ $, node, note, notes, table, fmt, THREE, scene, planes, errorOf, labelled, pathAt, redraw: () => { dirty = true; } });
   const { sound, soundSlices, setSound, applySound, soundFrequency, stepSound, clearSound, advanceSound, buildSoundPanel } = SPM.soundView.create({
-    THREE, $, node, button, fmt, clamp, scene, camera, state, colors: flowColors, viewPanel, playbackControl, roomGrid, between, roomError, cabinetBox, swept, resonance: () => plugged() ? 1 : resonance(sound.tuning), portShare: (i, m) => plugged() ? 0 : m.ports[i].conductance / m.conductance, air, error: errorOf(un.combine(un.models.sound)), toRoom, mouthGap, showViewButtons, resize,
+    THREE, $, node, button, fmt, clamp, scene, camera, state, colors: flowColors, viewPanel, playbackControl, roomGrid, between, roomError, cabinetBox, swept, resonance: () => plugged() ? 1 : resonance(sound.tuning), portShare: (i, m) => plugged() ? 0 : m.ports[i].conductance / m.conductance, air, error: errorOf(un.combine(un.models.sound)), toRoom, mouthGap, showViewButtons, resize, idle,
     fade: () => roomFade, redraw: () => { dirty = true; }
   });
   /* Large button that shows or hides a simulated view. Only one view runs at a time. */
@@ -1846,7 +1994,7 @@
     ray.setFromCamera(pointer, camera);
     const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), selected === 'Port' ? state.box.d : 0), hit = new THREE.Vector3();
     if (state.mesh) {
-      const hits = ray.intersectObjects(model.children, false).filter(h => h.object.geometry === state.mesh);
+      ray.layers.enable(2); const hits = ray.intersectObjects(model.children, false).filter(h => h.object.geometry === state.mesh);
       if (!hits.length) { $('hint').textContent = 'Click the enclosure mesh to place the selection.'; return; }
       const faceZ = selected === 'Port' ? -state.box.d : 0;
       hits.sort((a, b) => Math.abs(a.point.z - faceZ) - Math.abs(b.point.z - faceZ)); hit.copy(hits[0].point);
@@ -1856,7 +2004,7 @@
     picking = false; refreshMoved();
   });
   addEventListener('keydown', e => {
-    if ($('meshDialog').open) return;
+    if ($('meshDialog').open || $('askDialog').open) return;
     const typing = /SELECT|TEXTAREA/.test(e.target.tagName || '') || (e.target.tagName === 'INPUT' && !/range|checkbox|color|file/.test(e.target.type));
     if ((e.ctrlKey || e.metaKey) && !e.altKey && !typing && /^[zy]$/i.test(e.key)) { e.preventDefault(); travel(/y/i.test(e.key) || e.shiftKey ? 'redo' : 'undo'); return; }
     if (e.key === 'Escape' && picking) {
@@ -1877,7 +2025,20 @@
     camera.aspect = r.width / Math.max(1, r.height); if (sound.on && r.width > 700) camera.setViewOffset(r.width, r.height, -130, 0, r.width, r.height); else camera.clearViewOffset(); flow.material.uniforms.view.value.set(r.width, r.height); dirty = true;
   }
   new ResizeObserver(resize).observe(canvas);
-  controls.addEventListener('change', () => dirty = true);
+  for (const c of [controls, selection.arrows]) c.addEventListener('change', () => dirty = true);
+  const ordered = () => { const list = []; model.traverse(o => { if (o.userData.piece || o.userData.face || o.userData.edge || o.userData.shell) list.push(o); }); return list; };
+  /* Near and far limit of the camera around what there is to see: a narrow range keeps nearby surfaces apart. */
+  function fitDepth() {
+    const b = state.box, { x, y, z } = camera.position, boxes = [cabinetBox().expandByScalar(Math.max(60, ...state.ports.map(p => p.shift + 2 * bendHalf(p))))].map(q => [q.min.x, q.min.y, -q.max.z, q.max.x, q.max.y, -q.min.z]), across = Math.tan(20 * Math.PI / 180) * Math.hypot(1, camera.aspect);
+    if (flow.view.running) { const e = flow.view.result.edges.map(a => [a[0] * 1000, a[a.length - 1] * 1000]); boxes.push([e[0][0], e[1][0], -e[2][1], e[0][1], e[1][1], -e[2][0]]); }
+    if (!state.room.on) { const half = ground.scale.x / 2; boxes.push([-half, -1, -b.d / 2 - half, half, 1, -b.d / 2 + half]); }
+    const spot = selection.at(); if (spot) { const r = .2 * spot.distanceTo(camera.position); boxes.push([spot.x - r, spot.y - r, spot.z - r, spot.x + r, spot.y + r, spot.z + r]); }
+    let near = Infinity, far = 0; const at = [x, y, z]; for (const q of boxes) { near = Math.min(near, Math.hypot(...at.map((v, k) => Math.max(q[k] - v, 0, v - q[k + 3])))); far = Math.max(far, Math.hypot(...at.map((v, k) => Math.max(v - q[k], q[k + 3] - v)))); }
+    if (state.room.on) { const { w, l, h } = state.room, gaps = Object.values(wallGaps({ x, y, z: -z })), out = Math.min(...gaps); near = Math.min(near, Math.abs(out)); const q = toRoom({ x, y, z: -z }), eye = [q.x, q.y, q.z]; for (const f of state.furniture) { const { lo, hi } = itemBounds(f); near = Math.min(near, Math.hypot(...eye.map((v, k) => Math.max(lo[k] - v, 0, v - hi[k])))); } far = Math.max(far, Math.hypot(...toRoomOffset(x, y, z)) + Math.hypot(w, l, h) / 2); }
+    camera.near = Math.max(1, .9 * near / Math.hypot(1, across)); camera.far = 1.05 * far + 10; camera.updateProjectionMatrix();
+  }
+  /* From the middle of the room to a place in the scene. */
+  function toRoomOffset(x, y, z) { const q = toRoom({ x, y, z: -z }), { w, l, h } = state.room; return [q.x - w / 2, q.y - h / 2, q.z - l / 2]; }
   function loop() {
     requestAnimationFrame(loop); if (flight) advance(performance.now()); controls.update(); flow.advance(performance.now()); if (sound.running) advanceSound(performance.now());
     if (state.room.on && roomFade < 1) {
@@ -1886,8 +2047,8 @@
       roomLineMat.opacity = roomFade * .22; gapMat.opacity = dotMat.opacity = roomFade;
     }
     if (dirty) {
-      const stencil = renderer.state.buffers.stencil;
-      stencil.setMask(0xff); renderer.clear();
+      fitDepth(); const stencil = renderer.state.buffers.stencil;
+      stencil.setMask(0xff); renderer.clear(); selection.hide();
       const meshes = []; model.traverse(o => { if (o.isMesh) meshes.push(o); });
       const groups = [['cabinet', 0xb8c3c6], ...state.ports.map((p, k) => ['port' + k, p.color]), ...state.speakers.flatMap((s, k) => [['speaker' + k, s.color], ['driver' + k, 0x66757b]]), ...state.areas.map((a, k) => ['area' + k, 0x5c666a])];
       caps.forEach(c => c.userData.show = c.visible);
@@ -1903,11 +2064,11 @@
         }
       });
       meshes.forEach(m => m.visible = true); caps.forEach(c => c.visible = c.userData.show);
-      camera.layers.mask = 3; renderer.render(scene, camera); placeGapLabels(); dirty = false;
+      camera.layers.mask = 3; selection.show(); order.arrange(ordered(), flow.sheets, camera.position.toArray()); renderer.render(scene, camera); selection.outline(); placeGapLabels(); showLegend(); dirty = false;
     }
   }
   const response = SPM.simulation.createView({ $, node, note, notes, table, pill, button, clear, fmt, download, message, conform, errorLabel: labels, math: { mi, mn, mo, word, frac, sub, sup, mrow, paren } },
-    () => ({ simulation: state.simulation, geometry: { outside: state.mesh ? null : { w: state.box.w / 1000, h: state.box.h / 1000, d: state.box.d / 1000 }, drivers: (state.speakers.some(s => s.active) ? state.speakers.filter(s => s.active) : state.speakers).map(s => [s.x / 1000, (s.h - state.box.h / 2) / 1000]), mouths: state.ports.map(p => { const at = rearOpening(p) || { x: p.x, y: p.h }; return [at.x / 1000, (at.y - state.box.h / 2) / 1000]; }), size: state.mesh ? null : { w: (state.box.w - 2 * state.box.t) / 1000, h: (state.box.h - 2 * state.box.t) / 1000, d: (state.box.d - 2 * state.box.t) / 1000 }, thickness: state.box.t / 1000, volume: calculate().volume / 1000, ducts: state.ports.map(duct), names: state.ports.map(p => p.name), ...sizeErrors().forResponse } }), () => { rebuildInputs(); refresh(); }, frame);
+    () => ({ simulation: state.simulation, driver: shownDriver(), speakers: { names: state.speakers.map(s => s.name), shown: driverShown, pick: pickDriver, role: state.speakers[driverShown] ? roleOf(state.speakers[driverShown]) : '', idle: inUse().length ? '' : idle, out: leftOut().map(s => s.name + ' is left out. ' + faultOf(s)), parts: partsOf() }, geometry: { outside: state.mesh ? null : { w: state.box.w / 1000, h: state.box.h / 1000, d: state.box.d / 1000 }, drivers: inUse().map(s => [s.x / 1000, (s.h - state.box.h / 2) / 1000]), ...(list => list.length > 1 && { groups: list.map(all => ({ name: groupName(list, all), driver: all[0].driver, members: all, count: all.length, at: all.map(s => [s.x / 1000, (s.h - state.box.h / 2) / 1000]) })) })(driverKinds()), mouths: state.ports.map(p => { const at = rearOpening(p) || { x: p.x, y: p.h }; return [at.x / 1000, (at.y - state.box.h / 2) / 1000]; }), size: state.mesh ? null : { w: (state.box.w - 2 * state.box.t) / 1000, h: (state.box.h - 2 * state.box.t) / 1000, d: (state.box.d - 2 * state.box.t) / 1000 }, thickness: state.box.t / 1000, volume: calculate().volume / 1000, damping: filling(), ducts: state.ports.map(duct), names: state.ports.map(p => p.name), ...sizeErrors().forResponse } }), () => { followDriver(); rebuildInputs(); refresh(); }, frame);
   /* The toolbar's playback buttons act on whichever simulated view is on. */
   let playbackControls = null;
   const playing = () => flow?.view.on ? { view: flow.view, highest: () => Math.max(120, Math.ceil(2 * flow.view.tuning)), frequency: () => flow.view.frequency ?? flow.view.tuning, retune: () => refresh() } : sound.on ? { view: sound, highest: () => sound.highest, frequency: soundFrequency, retune: () => { clearSound(); applySound(); } } : null;
@@ -1920,11 +2081,11 @@
     pace.append(node('span', '', 'Speed'), speed); retune.append(node('span', '', 'Freq. (Hz)'), frequency); bar.append(pace, retune); playbackControls = { solve, play, step, speed, frequency };
   }
   function showPlayback() {
-    if (!playbackControls) return; const busy = flow.view.busy, run = playbackControls.solve; run.textContent = busy === 'paused' ? 'Resume solver' : busy ? 'Pause solver' : 'Run solver'; run.className = busy || flow.view.result && !flow.view.stale ? '' : 'active'; run.disabled = busy === 'measuring' || !busy && !!flow.trouble(); const p = playing(), on = !!p?.view.running, able = on || p?.view === flow.view, { play, step, speed, frequency } = playbackControls;
+    if (!playbackControls) return; const busy = flow.view.busy, run = playbackControls.solve; run.textContent = busy === 'paused' ? 'Resume solver' : busy ? 'Pause solver' : 'Run solver'; run.className = busy || flow.view.result && !flow.view.stale ? '' : 'active'; run.disabled = busy === 'measuring' || !busy && !!flow.trouble(); run.title = busy ? '' : flow.trouble(); const p = playing(), on = !!p?.view.running, able = on || p?.view === flow.view, { play, step, speed, frequency } = playbackControls;
     for (const x of [play, speed]) x.disabled = !on; frequency.disabled = !able; if (able && document.activeElement !== frequency) frequency.value = fmt(p.frequency(), 1); step.disabled = !on || !p.view.paused; if (!on) return;
     const label = p.view.paused ? 'Play' : 'Pause'; play.title = label; play.setAttribute('aria-label', label); frame.drawIcon(play, p.view.paused ? 'play' : 'pause');
     speed.value = p.view.slow;
   }
-  frame.buildTabs('tabs', [['Components', 'tabComponents'], ['Physics', 'tabPhysics']]); frame.buildLayout(); response.buildInputs(); buildPlayback(); buildFileButtons(); buildThemeButtons(); flow.build(); buildSoundPanel();
+  const showTab = frame.buildTabs('tabs', [['Components', 'tabComponents'], ['Physics', 'tabPhysics']]); frame.buildLayout(); response.buildInputs(); buildPlayback(); buildFileButtons(); buildThemeButtons(); flow.build(); buildSoundPanel();
   rebuildInputs(); resize(); buildViews(); refresh(); loop();
 })();

@@ -4,7 +4,10 @@ const vm = require('node:vm');
 const path = require('node:path');
 const three = require('../../assets/vendor/three/three.min.js');
 
-const script = fs.readFileSync(path.join(__dirname, '..', '..', 'assets', 'js', 'app.js'), 'utf8');
+/* Unless asOpened is set, tests start without driver data and with two made-up speakers, so they do not depend on the drivers the page opens with. */
+const script = fs.readFileSync(path.join(__dirname, '..', '..', 'assets', 'js', 'app.js'), 'utf8'), opening = 'let state = initial()', blank = `${opening}; state.simulation = SPM.simulation.defaults();
+  Object.assign(state.speakers[0], { name: 'Woofer', diam: 167, cone: 112, rear: 112, exc: 10, depth: 80 }); Object.assign(state.speakers[1], { name: 'Tweeter', diam: 100, cone: 67, rear: 67, exc: 1, depth: 42, sealed: false }); for (const s of state.speakers) s.driver = SPM.simulation.defaults().driver; let selected`;
+assert.ok(script.includes(opening + ', selected'));
 // The page's other own scripts, in the order the page loads them.
 const modules = [...fs.readFileSync(path.join(__dirname, '..', '..', 'index.html'), 'utf8').matchAll(/<script src="(assets\/js\/.*?)"/g)].map(m => m[1]).filter(f => f !== 'assets/js/app.js')
   .map(f => ({ f, code: fs.readFileSync(path.join(__dirname, '..', '..', f), 'utf8') }));
@@ -36,14 +39,19 @@ function makeApp({ theme, systemDark = true, asOpened = false, meshTools = null 
   };
   class Renderer {
     constructor() { this.state = { buffers: { stencil: { setMask() { } } } }; }
-    setPixelRatio() { } setSize() { } setClearColor() { } render() { } clear() { } clearStencil() { }
+    setPixelRatio() { } setSize() { } setClearColor() { } render() { } clear() { } clearStencil() { } setRenderTarget() { } getPixelRatio() { return 1; } getDrawingBufferSize(v) { return v.set(800, 600); }
   }
   class Controls {
     constructor() { this.target = new three.Vector3(); }
     update() { } addEventListener() { }
   }
+  /* Arrows that a test drags through the places given. */
+  class Arrows extends three.Object3D {
+    setSpace() { } setSize() { } attach(o) { this.object = o; this.visible = true; } detach() { this.object = undefined; this.visible = false; }
+    drag(...places) { this.dragging = true; this.dispatchEvent({ type: 'dragging-changed', value: true }); for (const p of places) { this.object.position.set(...p); this.dispatchEvent({ type: 'objectChange' }); } this.dragging = false; this.dispatchEvent({ type: 'dragging-changed', value: false }); }
+  }
   const THREE = {
-    ...three, WebGLRenderer: Renderer, OrbitControls: Controls,
+    ...three, WebGLRenderer: Renderer, OrbitControls: Controls, TransformControls: Arrows,
     PMREMGenerator: class { fromScene() { return { texture: null }; } dispose() { } },
     STLLoader: class { parse() { return new three.BoxGeometry(2, 4, 6).translate(8, 9, 10); } }, ...meshTools?.THREE && Object.fromEntries(['STLLoader', 'OBJLoader', 'GLTFLoader', 'ThreeMFLoader'].map(k => [k, meshTools.THREE[k]]))
   };
@@ -58,8 +66,8 @@ function makeApp({ theme, systemDark = true, asOpened = false, meshTools = null 
     matchMedia(query) { return { matches: query.includes('color-scheme') ? systemDark : true, addEventListener() { } }; }, performance, btoa, atob, setTimeout() { }, clearTimeout() { }
   };
   const start = 'rebuildInputs(); resize(); buildViews(); refresh(); loop();';
-  const instrumented = script.replace(start,
-    'globalThis.api={noiseView,plaster,sizeErrors,drawSpeaker,moveCones,driverShape,state,calculate,effective,portLength,radiusAt,profile,pathAt,frustumVolume,peakFlow,lengthResult,speakerDistance,speakerRadius,speakerProfile,areaBounds,measure,refresh,rebuildInputs,model,planes,sectionMats,wallMat,panelMat,document,portSliceArea,rearOpening,obstructionOverlap,meshCrosses,meshPrepare,pipeResonance,geometryError,endLength,portGap,openingToArea,addPort,throatArea,cabinetGaps,mouthGap,imageDistances,mouthPoint,roomEnd,roomError,boundaryGain,nearestMode,toRoom,exportBuild,importBuild,roomGroup,flow,flowProblem,coneParts,sound,soundSlices,stepSound,clearSound,advanceSound,furnishedModes,sampleRoom,itemImages,itemGap,mouthHit,itemVolume,decayTime,addItem,newItem,duct,response,get skippedHoles(){return skippedHoles;},placeGapLabels,camera,get sectionLabels(){return sectionLabels;}}; ' + start);
+  const instrumented = (asOpened ? script : script.replace(opening + ', selected', blank)).replace(start,
+    'globalThis.api={noiseView,showLegend,order,selection,controls,choose,spotOf,history,plaster,sizeErrors,solveLength,drawSpeaker,moveCones,driverShape,state,calculate,effective,portLength,radiusAt,profile,pathAt,frustumVolume,peakFlow,lengthResult,speakerDistance,speakerRadius,speakerProfile,areaBounds,measure,refresh,rebuildInputs,model,planes,sectionMats,wallMat,panelMat,document,portSliceArea,rearOpening,obstructionOverlap,meshCrosses,meshPrepare,pipeResonance,geometryError,endLength,portGap,openingToArea,addPort,throatArea,cabinetGaps,mouthGap,imageDistances,mouthPoint,roomEnd,roomError,boundaryGain,nearestMode,toRoom,exportBuild,importBuild,roomGroup,flow,flowProblem,coneParts,sound,soundSlices,stepSound,clearSound,advanceSound,furnishedModes,sampleRoom,itemImages,itemGap,mouthHit,itemVolume,decayTime,addItem,newItem,duct,response,get skippedHoles(){return skippedHoles;},placeGapLabels,camera,get sectionLabels(){return sectionLabels;}}; ' + start);
   assert.notEqual(instrumented, script);
   // Looking up Math in the sandbox is very slow, so the scripts get it as an argument.
   const run = (code, filename) => vm.runInContext('(Math => {' + code + '\n})(Math);', context, { filename });
@@ -104,8 +112,9 @@ function madeUpFlow(spec, speed = 10) {
   const frames = wave.map(w => { const data = new Int16Array(4 * n ** 3); for (let c = 0; c < n ** 3; c++) { data[4 * c + 2] = Math.round(32767 * w); data[4 * c + 3] = 16384; } return { data, top: speed, high: 100 }; });
   return { frequency: spec.frequency, cells: 1e6, across: 10, finest: .004, steps: 480, cycles: 5, change: .004, settled: true, seconds: 40, stepMs: 15, sweeps: 12, residual: 1e-4, halvings: 0, density: 1.2, area, drive: wave, flows: area.map(A => wave.map(w => w * speed * A)), pressure: wave.map(w => 500 * w), top: 1.5 * speed, flow: area.map(A => [speed * A, 0]), push: [500, 0], lengths: spec.ports.map(() => 150), peaks: area.map(() => wave.map(w => Float32Array.from({ length: 40 }, () => Math.abs(w) * speed))), frames, edges, open: new Uint8Array(n ** 3).fill(1), device: 'Test' };
 }
-/* Turns the airflow view on, runs the solver and answers for it. */
+/* Turns the airflow view on, runs the solver and answers for it. The solver needs driver data, so a build without gets those of the example. */
 function solveFlow(a, speed) {
+  const d = a.state.simulation.driver; if (d.fs === null) Object.assign(d, a.SPM.simulation.example);
   if (!a.flow.view.on) airflowButton(a).onclick(); else a.refresh(); a.flow.run(); const worker = a.workers.at(-1), { spec } = worker.sent.filter(m => m.type === 'solve').at(-1); worker.onmessage({ data: { type: 'started', device: 'Test' } }); worker.onmessage({ data: { type: 'done', result: madeUpFlow(spec, speed) } }); return spec;
 }
 /* A room without obstructions, with the sound view on and no absorption unless given. */

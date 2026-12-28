@@ -23,7 +23,7 @@ test('speaker meshes have closed ends and participate in section rendering', () 
     // The closed solids are on the sectioned-only layer; an open shell and the driver are shown instead of them.
     const section = group => a.model.children.filter(o => o.userData.group === group && o.layers.mask === 4), solids = [...section('speaker0'), ...section('driver0')];
     assert.equal(solids.length, 2);
-    assert.ok(a.model.children.some(o => o.geometry?.type === 'LatheGeometry' && o.layers.mask === 2 && o.material.transparent && o.material.color.equals(solids[0].material.color)));
+    assert.ok(a.model.children.some(o => o.geometry?.type === 'LatheGeometry' && o.layers.mask === 2 && o.material[0]?.transparent && o.material[0].color.equals(solids[0].material.color)));
     assert.equal(solids[0].material.transparent, false);
     for (const mesh of solids) assert.ok(edgeCounts(mesh).every(count => count === 2));
     const profile = a.speakerProfile(s);
@@ -49,8 +49,8 @@ test('the drawn driver is connected and its cut faces follow the moving cone', (
     return front[0][1];
   };
   for (const change of [{}, { shape: 'Cylinder' }, { shape: 'Two cylinders', outerDepth: 0 }, { outerDepth: 5 }, { depth: 6 }, { cone: 300 }]) { Object.assign(s, change); a.refresh(); check(); }
-  Object.assign(s, { shape: 'Trapezoid', depth: 80, cone: 112 }); a.refresh(); const rest = check();
-  solveFlow(a); const moved = []; for (const cone of [-.8, .5]) { a.moveCones(cone); moved.push(check() - rest); } near(moved[0], -.8 * s.exc, 1e-4); near(moved[1], .5 * s.exc, 1e-4);
+  Object.assign(s, { shape: 'Trapezoid', depth: 80, cone: 112 }); Object.assign(s.driver, a.SPM.simulation.example); a.refresh(); const rest = check();
+  solveFlow(a); const moved = []; for (const cone of [-.8, .5]) { a.moveCones(cone); moved.push(check() - rest); } const { result } = a.response.last, travel = 1000 * a.SPM.box.respond(result.system, a.flow.view.tuning, result.voltage).excursionPeak; near(moved[0], -.8 * travel, 1e-4); near(moved[1], .5 * travel, 1e-4);
 });
 test('mesh multiplier scales imported dimensions and can be changed repeatedly', async () => {
   const a = makeApp();

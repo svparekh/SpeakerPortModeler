@@ -25,10 +25,10 @@ test('the time estimate follows the measured speeds', () => {
 });
 test('Run solver sends the design, shows progress, and can be paused and cancelled', () => {
   const a = makeApp({ asOpened: true }), v = a.flow.view, status = () => a.document.getElementById('solverStatus').textContent, legend = a.document.getElementById('flowLegend'); assert.ok(v.on && !v.running); assert.match(textOf(legend), /time not measured yet/);
-  const bar = a.document.getElementById('playback'), run = findButton(bar, 'Run solver'); run.onclick(); const [worker] = a.workers, [{ type, spec }] = worker.sent; assert.equal(type, 'solve'); assert.equal(spec.cells, 10); near(spec.frequency, a.calculate().fb); near(spec.cones[0].flow, 2 * Math.PI * spec.frequency * Math.PI * .056 ** 2 * .01, 1e-9);
-  assert.match(status(), /Preparing/); worker.onmessage({ data: { type: 'progress', cycle: 2.5, change: NaN, steps: 500, seconds: 20, cells: 1e6, top: 9, residual: 1e-4 } }); assert.match(status(), /Cycle 3, about \d+ s left/);
+  const bar = a.document.getElementById('playback'), run = findButton(bar, 'Run solver'); run.onclick(); const [worker] = a.workers, [{ type, spec }] = worker.sent; assert.equal(type, 'solve'); assert.equal(spec.cells, 10); near(spec.frequency, a.calculate().fb); near(spec.cones[0].flow, 2 * Math.PI * spec.frequency * .0094 * a.SPM.box.respond(a.response.last.result.system, spec.frequency, 2.83).excursionPeak, 1e-9); // Sd of the W5-1138SMF, 94 cm²
+  assert.match(status(), /Preparing/); worker.onmessage({ data: { type: 'progress', cycle: 2.5, change: NaN, steps: 500, seconds: 20, cells: 1e6, top: 9, residual: 1e-4 } }); assert.match(status(), /Cycle 3, about \d+ s left/); const small = a.document.getElementById('solverProgress'); assert.equal(small.hidden, false); assert.ok(small.value > .3 && small.value < .6);
   assert.equal(run.textContent, 'Pause solver'); run.onclick(); assert.equal(worker.sent.at(-1).type, 'pause'); assert.equal(run.textContent, 'Resume solver'); run.onclick(); assert.equal(worker.sent.at(-1).type, 'resume');
-  findButton(legend, 'Cancel').onclick(); assert.equal(worker.sent.at(-1).type, 'cancel'); worker.onmessage({ data: { type: 'cancelled' } }); assert.ok(!v.busy && !v.result); assert.equal(run.textContent, 'Run solver');
+  findButton(legend, 'Cancel').onclick(); assert.equal(worker.sent.at(-1).type, 'cancel'); worker.onmessage({ data: { type: 'cancelled' } }); assert.ok(!v.busy && !v.result); assert.equal(run.textContent, 'Run solver'); assert.equal(small.hidden, true);
   run.onclick(); worker.onmessage({ data: { type: 'error', message: 'Not enough graphics memory.' } }); assert.match(textOf(legend), /Not enough graphics memory/); assert.ok(!v.busy && worker.ended);
 });
 test('a solution is shown with its errors and grows old with the design, not with its color or name', () => {
@@ -37,7 +37,7 @@ test('a solution is shown with its errors and grows old with the design, not wit
   a.state.port.color = '#123456'; a.state.port.name = 'Vent'; a.refresh(); assert.ok(!v.stale); a.state.box.w += 10; a.refresh(); assert.ok(v.stale && v.running); assert.match(out(), /Out of date/); a.state.box.w -= 10; a.refresh(); assert.ok(!v.stale);
 });
 test('the view says why it cannot run, and can be switched off', () => {
-  const a = makeApp({ asOpened: true }), legend = a.document.getElementById('flowLegend'), v = a.flow.view; for (const s of a.state.speakers) s.active = false; a.refresh(); assert.match(textOf(legend), /Select a speaker/); assert.match(a.flowProblem(10).error, /Select a speaker/); a.flow.run(); assert.equal(a.workers.length, 0);
+  const a = makeApp({ asOpened: true }), legend = a.document.getElementById('flowLegend'), v = a.flow.view; for (const s of a.state.speakers) s.active = false; a.refresh(); assert.match(textOf(legend), /No speaker drives the box/); assert.match(a.flowProblem(10).error, /No speaker drives the box/); a.flow.run(); assert.equal(a.workers.length, 0);
   a.state.speakers[0].active = true; a.refresh(); assert.equal(a.flowProblem(10).error, undefined); airflowButton(a).onclick(); assert.ok(legend.hidden && !v.on); airflowButton(a).onclick(); assert.ok(!legend.hidden && v.on);
 });
 test('pause, step, moment and reset act on the replay', () => {

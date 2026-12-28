@@ -3,7 +3,7 @@
   'use strict';
   /* tools: page helpers, the room and cabinet geometry of app.js, state: the current build, fade(): how far the room has faded in, redraw(): asks for a new frame, air(): the entered air,
      swept(speaker, frequency): its volume each way in m³, resonance(): port flow over cone flow at the tuning, portShare(i): the share of each port, 0 when plugged. */
-  function create({ THREE, $, node, button, fmt, clamp, scene, camera, state, colors, viewPanel, playbackControl, roomGrid, between, roomError, cabinetBox, swept, portShare, resonance, air, error, toRoom, mouthGap, showViewButtons, resize, fade, redraw }) {
+  function create({ THREE, $, node, button, fmt, clamp, scene, camera, state, colors, viewPanel, playbackControl, roomGrid, between, roomError, cabinetBox, swept, portShare, resonance, air, error, toRoom, mouthGap, showViewButtons, resize, idle, fade, redraw }) {
     /* Sound view: the wave equation solved in time on the room grid, driven by the calculated cone and port displacement.
        The surfaces absorb by a real admittance, constant over frequency. Pressures are in Pa. */
     const soundDefaults = { slow: 100, frequency: null, signal: 'Tone', view: 'Pressure', height: 700, upright: false };
@@ -48,7 +48,7 @@
     function setSound(m) {
       const r = state.room, panel = sound.panel; if (!r.on) sound.on = false;
       $('soundLegend').hidden = !sound.on; sound.running = false; soundSlices.forEach(s => s.mesh.visible = false); showViewButtons(); if (!!camera.view?.enabled !== sound.on) resize(); if (!sound.on) return;
-      sound.air = air(); const airSpeed = sound.air.speed, cones = state.speakers.filter(s => s.active && swept(s, m.fb) > 0), problem = roomError() || (!Number.isFinite(m.fb) ? 'A valid tuning estimate is required.' : !cones.length ? 'Select a speaker with excursion under Air velocity.' : '');
+      sound.air = air(); const airSpeed = sound.air.speed, cones = state.speakers.filter(s => s.active && swept(s, m.fb)), problem = roomError() || (!Number.isFinite(m.fb) ? 'A valid tuning estimate is required.' : !cones.length ? idle : '');
       panel.body.hidden = !!problem; panel.warning.hidden = !problem; if (problem) { panel.warning.textContent = 'No sound. ' + problem; return; }
       const { min, max } = cabinetBox(), key = JSON.stringify([r, state.furniture, state.box.d, min, max, airSpeed]);
       if (key !== sound.key) {

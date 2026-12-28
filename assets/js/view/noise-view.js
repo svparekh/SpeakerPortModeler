@@ -1,7 +1,7 @@
 /* Port noise from a flow solution: levels, spectrum, noise against drive, and where on the port it arises. The estimate itself lives in physics/noise.js. */
 (function (root) {
   'use strict';
-  const BINS = 40, STEPS = 48;
+  const BINS = 40, STEPS = 48, COLOR = '#a63fc4';
   /* What a result needs besides itself: ports as noise.js wants them, and the bass the same air movement makes. */
   function study(result, angle) {
     const { noise, portShape: shape } = root.SPM, { spec } = result, { air } = spec, w = 2 * Math.PI * result.frequency;
@@ -10,8 +10,8 @@
     const add = list => { const most = list.reduce((a, r) => r.bands.length > a.bands.length ? r : a); return { bands: most.bands, power: most.bands.map((_, i) => list.reduce((sum, r) => sum + (r.power[i] || 0), 0)) }; }, heard = ({ bands, power }) => noise.heard(bands, power, air, angle);
     const total = add(whole); return { whole, total, level: heard(total), bass, bassAt, top: total.bands[total.bands.length - 1], levels: total.power.map(W => noise.level(W, air, angle)), at: factor => heard(add(noise.ofSolution(result, ports, air, { factor, gains }))), section: (i, name) => 10 * Math.log10(Math.max(1e-30, whole[i].places.reduce((sum, W, b) => sum + (parts[i][b] === name ? W : 0), 0)) * air.density * air.speed / angle / 4e-10) };
   }
-  function create({ $, node, note, notes, table, fmt, THREE, scene, errorOf, labelled, pathAt, redraw }) {
-    const group = new THREE.Group(), color = new THREE.Color('#a63fc4').convertSRGBToLinear(), view = { marks: true }; scene.add(group); let known = null, knownFor = null, knownAngle = 0;
+  function create({ $, node, note, notes, table, fmt, THREE, scene, planes, errorOf, labelled, pathAt, redraw }) {
+    const group = new THREE.Group(), color = new THREE.Color(COLOR).convertSRGBToLinear(), view = { marks: true }; scene.add(group); let known = null, knownFor = null, knownAngle = 0;
     /* Kept until another result comes, since it takes a moment. */
     function of(result, angle) { if (known === null || knownFor !== result || knownAngle !== angle) { known = study(result, angle); knownFor = result; knownAngle = angle; } return known; }
     /* A small chart with a logarithmic axis below. lines: { name, slot, points: [[x, y]], band: [low, high] or null, dashed, dots: draw points }. */
@@ -49,10 +49,10 @@
       result.spec.ports.forEach((p, i) => { const L = shape.portLength(p); known.whole[i].places.forEach((W, b) => {
         const down = 10 * Math.log10(W / most); if (!(down > -20)) return; const at = [], index = [], ring = s => { const q = pathAt(s, p), [w, h] = shape.sectionHalf(s, p, false), side = new THREE.Vector3().crossVectors(q.t, new THREE.Vector3(0, 1, 0)); if (side.lengthSq() < 1e-6) side.set(1, 0, 0); side.normalize(); const up = new THREE.Vector3().crossVectors(side, q.t); for (let k = 0; k < STEPS; k++) { const a = 2 * Math.PI * k / STEPS, c = Math.cos(a), d = Math.sin(a), m = shape.isRect(p) ? 1 / Math.max(Math.abs(c), Math.abs(d)) : 1; const v = q.p.clone().addScaledVector(side, .98 * w * c * m).addScaledVector(up, .98 * h * d * m); at.push(v.x, v.y, -v.z); } };
         ring(L * b / BINS); ring(L * (b + 1) / BINS); for (let k = 0; k < STEPS; k++) { const n = (k + 1) % STEPS; index.push(k, n, STEPS + k, n, STEPS + n, STEPS + k); }
-        const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(at, 3)); g.setIndex(index); const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: .15 + .75 * (1 + down / 20), side: THREE.DoubleSide, depthWrite: false })); m.layers.set(1); m.renderOrder = 3; group.add(m);
+        const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(at, 3)); g.setIndex(index); const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: .15 + .75 * (1 + down / 20), side: THREE.DoubleSide, depthWrite: false, toneMapped: false, clippingPlanes: planes })); m.layers.set(1); m.renderOrder = 3; group.add(m);
       }); });
     }
     return { of, study, draw, view, group };
   }
-  root.SPM.noiseView = { create, study };
+  root.SPM.noiseView = { create, study, color: COLOR };
 })(globalThis);

@@ -49,8 +49,9 @@ An impedance curve does not contain cone area, moving mass, Vas, Xmax or power. 
 
 | Driver | Have | Missing | For |
 |---|---|---|---|
+| Dayton RST28A-4 | Fs, Re, Q, Le, Sd, power | Moving mass or Vas, and Xmax; the maker states "N/A" | Simulating the tweeter; its drawn 1 mm excursion is a placeholder |
 | Dayton RS100-4 | Parameters, impedance, level | Baffle used for the level measurement | Explaining the 2 to 5 dB error below 60 Hz |
-| Dayton RST28A-4, ND13FA-4 | Impedance, level | Cone area and moving mass | Any level or excursion prediction |
+| Dayton ND13FA-4 | Impedance, level | Cone area and moving mass | Any level or excursion prediction |
 | FRD-ZMA collection | Curves | Measurement conditions, box or free air, parameters | Use as anything more than statistics |
 
 ## Data for features not built yet
@@ -60,7 +61,7 @@ An impedance curve does not contain cone area, moving mass, Vas, Xmax or power. 
 | Power compression, coil temperature | Thermal resistances and time constants of coil and magnet, or impedance against time at a known power |
 | Large-signal behaviour | Bl(x), Cms(x) and Le(x) curves, for example a Klippel report. Not found in ordinary datasheets |
 | Material presets for panels | An openable source for bending stiffness, density and damping of MDF, plywood and chipboard. The USDA handbook refused access |
-| Damping material | Flow resistivity and density of the wool or foam, or impedance of one box empty and filled |
+| Damping material | Impedance of one box, empty and filled, with the weight and kind of material. Everything the page says about damping material stays Estimated until then. Flow resistivity and density now come from published samples of similar materials; those of your own can be entered under Custom |
 | Transmission line, bandpass, open baffle | One measured example of each with full dimensions |
 | Off-axis sound | Level at 0, 15, 30, 45, 60 and 90 degrees around a box of known size |
 

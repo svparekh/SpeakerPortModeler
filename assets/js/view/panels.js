@@ -18,7 +18,7 @@
         return () => { [input.min, input.max] = range(); input.value = get(); value.textContent = text(); input.setAttribute('aria-valuetext', value.textContent); };
       };
       more.append(node('summary', '', 'Controls'), rows); body.append(title); if (error) body.append(error); body.append(bar, scale, readout, picks, buttons, more); legend.append(warning, body);
-      return { play: () => play.onclick(), step: advance, body, warning, title, readout, scale, bar, picks, rows, control, controls: [] };
+      return { play: () => play.onclick(), step: advance, body, warning, title, readout, scale, bar, picks, buttons, more, rows, control, controls: [] };
     }
     function playbackControl(panel, view) { return panel.control('Playback speed', () => [0, slows.length - 1], () => slows.indexOf(view.slow), () => view.slow + '× slower', v => view.slow = slows[v]); }
     return { viewPanel, playbackControl };

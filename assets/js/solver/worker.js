@@ -8,7 +8,7 @@
   const FRAMES = 48, MOST_CELLS = 1e6, BINS = 40, FEWEST = 4, LONGEST = 10, SETTLED = .01;
   /* The reference solver behind the same interface as the graphics card. */
   function onProcessor(problem, { dt, tolerance = 1e-4 }) {
-    const s = flowSolver.create(problem.grid, { air: problem.air, dt, omega: problem.omega, storage: problem.storage, source: problem }), { count } = problem.grid;
+    const s = flowSolver.create(problem.grid, { air: problem.air, dt, omega: problem.omega, storage: problem.storage, source: problem, filling: problem.filling }), { count } = problem.grid;
     return {
       BATCH: 1, get dt() { return s.dt; }, halve: s.halve, destroy() { },
       async run(drives) { return drives.map(drive => { const r = s.advance(drive, { tolerance }); let top = 0; for (let a = 0; a < 3; a++) for (const c of s.faces[a]) top = Math.max(top, Math.abs(s.u[a][c])); return { ...r, time: s.time, drive, courant: s.courant(), top, pressure: flowCase.boxPressure(problem, s.p), flows: problem.middles.map((_, i) => flowCase.portFlow(problem, s.u, i)) }; }); },
@@ -80,7 +80,7 @@
   }
   const api = { solve, measure, unlike, onProcessor, fundamental, thinned, frame, problemOf, FRAMES, BINS, FEWEST };
   if (node) { module.exports = api; return; } (root.SPM ||= {}).flowRun = api; if (!worker) return;
-  let paused = false, cancelled = false, wake = null, card = null, trusted = null;
+  let paused = false, cancelled = false, wake = null, card = null; const trusted = {}; // by whether the case has damping material
   const gate = async () => { if (paused) await new Promise(go => wake = go); await new Promise(go => setTimeout(go)); return cancelled; };
   root.onmessage = async ({ data }) => {
     if (data.type === 'pause') paused = true; else if (data.type === 'resume' || data.type === 'cancel') { paused = false; if (data.type === 'cancel') cancelled = true; wake?.(); wake = null; }
@@ -88,7 +88,7 @@
       cancelled = paused = false;
       try {
         if (data.useGpu && !card) { card = await root.SPM.flowGpu.open(root.navigator.gpu); card?.device.lost.then(({ message, reason }) => { card = null; if (reason !== 'destroyed') root.postMessage({ type: 'error', message: 'The graphics card stopped responding. ' + message }); }); }
-        if (data.useGpu && card) trusted ??= await unlike(data.spec, card) < 1e-3; const use = data.useGpu && trusted ? card : null; // a card that disagrees with the processor is not used
+        if (data.useGpu && card) trusted[!!data.spec.damping] ??= await unlike(data.spec, card) < 1e-3; const use = data.useGpu && trusted[!!data.spec.damping] ? card : null; // a card that disagrees with the processor is not used
         root.postMessage({ type: 'started', device: use?.name ?? 'Processor' });
         if (data.type === 'measure') { root.postMessage({ type: 'measured', device: use?.name ?? 'Processor', times: await measure(data.spec, use) }); return; }
         const result = await solve(data.spec, { card: use, gate, tell: progress => root.postMessage({ type: 'progress', ...progress }) });

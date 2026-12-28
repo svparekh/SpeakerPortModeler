@@ -24,6 +24,7 @@
     freeStanding: figure('dB', 1.5, 1.5, MEASURED, 'One published panel, 400 Hz to 1 kHz.', 1), // Skogberg 2006; within 1.3 dB
     freeStandingLow: figure('dB', 2, 2, MEASURED, 'One published panel, 63 to 200 Hz.', 1),
     vented: figure('dB', 2.5, 2.5, ESTIMATED, 'No box with a port or passive radiator was ever compared, so the figure for closed boxes is widened.'),
+    filled: figure('dB', 2.5, 2.5, ESTIMATED, 'No box with damping material was ever compared.'), filledTuning: figure('%', 8, 8, ESTIMATED, 'No box with damping material was ever compared. With only half of the greatest softening the tuning would be 8% higher, our judgement.'),
     lowerPeak: figure('%', 1, 1, MEASURED, 'Frequency of the lower impedance peak of one published box.', 1), // Jerome 2016
     upperPeak: figure('%', 18, 1, MEASURED, 'Frequency of the upper and the closed-box impedance peak of one published box: calculated 15 and 21% high. Its driver data were doubtful.', 1), // 1 − 1/1.21 = 17.4 %
     fitFs: figure('%', 2.1, 2.1, MEASURED, 'Three drivers, against the maker\'s own fit. For the one cone driver 1%.', 3), fitQms: figure('%', 15, 15, MEASURED, 'Three drivers. For the one cone driver 4%.', 3), fitQes: figure('%', 31, 31, MEASURED, 'Three drivers. For the one cone driver 1%.', 3),
@@ -42,14 +43,16 @@
   };
   /* Level: [Hz, low, high] in dB. Three drivers, two of them in closed boxes. One was nearly always too high; all read high at the lowest frequencies. */
   const levels = [[25, 5.5, .5], [40, 5.5, .5], [50, 2, .5], [63, 1.5, 1.5]];
-  function level(f, { vented = false, free = false } = {}) {
+  function level(f, { vented = false, free = false, filled = false } = {}) {
     let low, high, word = MEASURED;
     if (f < 25) { const t = Math.log(25 / f) / Math.log(2.5); low = 5.5 + 2.5 * t; high = .5 + .5 * t; word = ESTIMATED; } // 8 and 1 dB at 10 Hz, our judgement: nothing was compared there
     else if (f >= 63) [low, high] = [1.5, 1.5];
     else { const i = levels.findIndex(x => x[0] > f), [f0, l0, h0] = levels[i - 1], [f1, l1, h1] = levels[i], t = Math.log(f / f0) / Math.log(f1 / f0); low = l0 + (l1 - l0) * t; high = h0 + (h1 - h0) * t; }
-    const more = [...(vented ? [models.vented] : []), ...(free ? [f >= 400 ? models.freeStanding : models.freeStandingLow] : [])];
-    return figure('dB', rss([low, ...more.map(m => m.low)]), rss([high, ...more.map(m => m.high)]), vented ? ESTIMATED : word, 'Three drivers, two of them in closed boxes.' + (f < 25 ? ' Nothing was compared below 25 Hz.' : '') + more.map(m => ' ' + m.from).join(''), 3);
+    const more = [...(vented ? [models.vented] : []), ...(filled ? [models.filled] : []), ...(free ? [f >= 400 ? models.freeStanding : models.freeStandingLow] : [])];
+    return figure('dB', rss([low, ...more.map(m => m.low)]), rss([high, ...more.map(m => m.high)]), vented || filled ? ESTIMATED : word, 'Three drivers, two of them in closed boxes.' + (f < 25 ? ' Nothing was compared below 25 Hz.' : '') + more.map(m => ' ' + m.from).join(''), 3);
   }
+  /* The figures for a box with damping material: what was measured without it is only an estimate then. */
+  const withDamping = Object.fromEntries(Object.entries(models).map(([k, m]) => [k, { ...m, word: m.word === MEASURED ? ESTIMATED : m.word, from: m.from + ' The effect of the damping material is estimated and was never compared.' }]));
   /* Change in level that the calculated loss causes. A level falls by 20 log(1 + loss), and a loss 40% off moves that by up to two fifths of the change. */
   const levelChange = change => { const e = Math.max(1, .4 * Math.abs(change)); return figure('dB', e, e, ESTIMATED, 'From the calculated loss, 40% off at most as judged: two fifths of the change, at least 1 dB.'); };
   /* What the error δ (percent) of the calculated air speed does to a noise level: 60 log(1 + δ), sound power growing with the sixth power. δ is never taken below 10%. */
@@ -89,6 +92,6 @@
   const defaults = () => ({ dimension: .5, volume: 2, driver: null, vas: null, material: 10 });
   /* Tolerances in use, in percent, or mm for dimensions. Our own assumptions; two of a maker's sheets for one driver differ by 6 % in Fs and 38 % in Vas, and four samples of another ran from 59 to 67 Hz. */
   function tolerances(entered, source) { const own = source === 'Own measurement'; return { ...entered, driver: entered.driver ?? (own ? 5 : 10), vas: entered.vas ?? (own ? 5 : 20) }; }
-  const api = { noiseOfSpeed, levelChange, models, meaning, level, rss, spread, inputs, combine, text, digits, decimals, rounded, sampling, defaults, tolerances, words: { MEASURED, CHECKED, ESTIMATED, INPUTS } };
+  const api = { noiseOfSpeed, levelChange, models, withDamping, meaning, level, rss, spread, inputs, combine, text, digits, decimals, rounded, sampling, defaults, tolerances, words: { MEASURED, CHECKED, ESTIMATED, INPUTS } };
   if (typeof module === 'object') module.exports = api; else (root.SPM ||= {}).uncertainty = api;
 })(globalThis);

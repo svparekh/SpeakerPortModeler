@@ -1,8 +1,8 @@
 /* The drawn driver and its recess. For display only: nothing here enters a calculation, apart from the recess outline, whose radius sets volume and clearances. */
 (function (root) {
   'use strict';
-  /* tools: { THREE, add: puts a mesh in the model, colorMat: material of a speaker, clamp, coneOf and travelOf: cone diameter and one-way travel of a speaker in mm, meshOf: the imported mesh of a speaker, if any, fileMat: material by color, recessMat: the faint material of a speaker's recess, materials: { rubberMat, capMat, coneMat, frameMat, domeMat, zincMat, magnetMat, copperMat, clothMat } }. */
-  function create({ THREE, add, colorMat, clamp, coneOf, travelOf, meshOf, fileMat, recessMat, materials: { rubberMat, capMat, coneMat, frameMat, domeMat, zincMat, magnetMat, copperMat, clothMat } }) {
+  /* tools: { THREE, add: puts a mesh in the model, addPieces: the same for a see-through part, see draw-order.js, colorMat: material of a speaker, clamp, coneOf, excursionOf and travelOf: cone diameter, entered excursion and one-way travel of a speaker in mm, meshOf: the imported mesh of a speaker, if any, fileMat: material by color, recessMat: the faint material of a speaker's recess, materials: { rubberMat, capMat, coneMat, frameMat, domeMat, zincMat, magnetMat, copperMat, clothMat } }. */
+  function create({ THREE, add, addPieces, colorMat, clamp, coneOf, excursionOf, travelOf, meshOf, fileMat, recessMat, materials: { rubberMat, capMat, coneMat, frameMat, domeMat, zincMat, magnetMat, copperMat, clothMat } }) {
     const coneParts = []; // the moving parts of the drawn drivers
     function speakerProfile(s) {
       const a = s.diam / 2, c = s.shape === 'Cylinder' ? a : s.rear / 2;
@@ -15,7 +15,7 @@
     /* The drawn driver as outlines [radius, depth], depth positive into the cabinet. Sizes follow from the opening, the cone and the recess; everything stays inside the recess, also at full travel.
        front: the moving skin from the middle to the frame, neck: radius and depth where the voice coil starts, frame: the ring on the baffle, plates: null when no motor fits. */
     function driverShape(s) {
-      const a = s.diam / 2, c = s.shape === 'Cylinder' ? a : s.rear / 2, R = speakerRadius(s, 0), dome = isDome(s), cone = Math.min(coneOf(s) / 2, R * .95), travel = Math.max(s.exc, s.active ? travelOf(s) || 0 : 0), { depth } = s;
+      const a = s.diam / 2, c = s.shape === 'Cylinder' ? a : s.rear / 2, R = speakerRadius(s, 0), dome = isDome(s), cone = Math.min(coneOf(s) / 2, R * .95), travel = Math.max(excursionOf(s), s.active ? travelOf(s) || 0 : 0), { depth } = s;
       const curve = (n, at) => Array.from({ length: n + 1 }, (_, k) => at(k / n)), share = r => clamp((cone - r) / (cone * .14), 0, 1), skin = Math.min(1 + cone * .02, depth * .25);
       // How deep something of this radius can go, and the narrowest place between two depths.
       const reach = r => s.shape === 'Trapezoid' ? r <= Math.min(a, c) ? depth : r >= a ? 0 : depth * (a - r) / (a - c) : s.shape === 'Cylinder' ? depth : r <= c ? depth : s.outerDepth, narrow = (from, to) => s.shape === 'Two cylinders' && to > s.outerDepth ? Math.min(R, c) : Math.min(speakerRadius(s, from), speakerRadius(s, to));
@@ -29,10 +29,13 @@
       }
       limit = Math.max(0, limit);
       const front = [...cap, ...body.slice(1), ...roller.slice(1)], neck = [cone * (dome ? .84 : .3), dish], moved = Math.min(travel, limit), back = depth - 1;
-      // The motor stands clear of the cone at full travel. A shallow recess first shortens it, then leaves it out.
-      const plate = dish + moved + 2, thick = Math.min(cone * (dome ? .7 : .62), back - plate), wide = thick >= 5 ? Math.min(cone * (dome ? 1.3 : .64), narrow(plate, plate + thick) - 1.5) : 0;
-      const motor = wide > neck[0] + (dome ? 3 : 5) && neck[0] > 3 ? { plate, thick, wide, chamber: dome && back - plate - thick > 4 ? Math.min(back, plate + thick + cone * .6) : 0 } : null;
-      return { R, cone, dome, front, cap, body, roller, frame, skin, share, limit, neck, motor, travel: moved, narrow, depth, dish };
+      // The motor fills the back of the recess and stands clear of the cone at full travel. A shallow recess first shortens it, then leaves it out. With two cylinders it fills the rear one, unless that is too short.
+      const least = dish + moved + 2, deepest = back - cone * (dome ? .7 : .62), plate = Math.max(least, s.shape === 'Two cylinders' && back - s.outerDepth >= 5 ? s.outerDepth : deepest), thick = back - plate, wide = thick >= 5 ? narrow(plate, back) - 1.5 : 0;
+      const motor = wide > neck[0] + (dome ? 3 : 5) && neck[0] > 3 ? { plate, thick, wide } : null;
+      // The body between the ring and the motor follows the recess 1 mm inside it: the slope of a trapezoid, or the wall of each cylinder with a step between them.
+      const end = motor ? plate + Math.max(1.5, thick * .16) : depth - .3, two = s.shape === 'Two cylinders', at = d => [Math.max(0, speakerRadius(s, d) - 1), d], step = s.outerDepth + (a > c ? -1 : 1);
+      const housing = !two ? [at(0), at(end)] : s.outerDepth > 1.5 && s.outerDepth < end - 1.5 ? [[a - 1, 0], [a - 1, step], [c - 1, step], [c - 1, end]] : [[narrow(0, end) - 1, 0], [narrow(0, end) - 1, end]];
+      return { R, cone, dome, front, cap, body, roller, frame, skin, share, limit, neck, motor, housing, travel: moved, narrow, dish };
     }
     const TAU = 2 * Math.PI;
     /* Collects parts of one material into one geometry in scene directions: x, y across, −z into the cabinet. */
@@ -79,35 +82,41 @@
         // The parts that move as a whole, those that bend, and the fixed ones.
         rigid(lathe(cap, dome ? domeMat : capMat, 1)); if (body.length) rigid(lathe(body, coneMat, 1)); bend(lathe(roller, rubberMat, 1), roller.map(([r]) => share(r))); drawDetails(s, shape, lathe, rigid, bend);
       }
-      if (s.outline) lathe(speakerProfile(s).slice(1), recessMat(s), 1);
+      const rest = speakerProfile(s).slice(1);
+      if (s.outline) { const g = new THREE.LatheGeometry(rest.map(([r, d]) => new THREE.Vector2(r, d)), 96), r = Math.max(...rest.map(p => p[0])), all = [0, g.index.count]; addPieces(g, recessMat(s), [[...all, 'back'], [...all, 'front']], { min: [s.x - r, s.h - r, -s.depth], max: [s.x + r, s.h + r, 0] }, { position: new THREE.Vector3(s.x, s.h, 0), rotation: new THREE.Euler(-Math.PI / 2, 0, 0) }); }
       // Closed solids, only sectioned: the driver as a thin skin, and the rest of the recess behind it.
-      const back = front.map(([r, d]) => [r, d + skin]), rest = speakerProfile(s).slice(1);
+      const back = front.map(([r, d]) => [r, d + skin]);
       // These bend instead of moving as a whole: the cone's share of the travel falls to zero across the surround and stays zero on the fixed parts.
       bend(lathe([...front, ...frame.slice(1), ...back.slice().reverse()], frameMat, 2, 'driver' + i), [...shares, ...still(frame.length - 1), ...shares.slice().reverse()]);
       bend(lathe([...back, ...rest], colorMat(s), 2), [...shares, ...still(rest.length)]);
     }
     /* What makes the driver look like one: basket, spider, coil, motor, screws and terminals. Fixed parts of one material are one mesh. */
-    function drawDetails(s, { R, cone, dome, frame, neck, motor, travel, narrow, depth, dish }, lathe, rigid, bend) {
+    function drawDetails(s, { R, cone, dome, frame, neck, motor, housing, travel, narrow, dish }, lathe, rigid, bend) {
       const paint = collect(), zinc = collect(), dark = collect(), put = (part, mat) => { if (part.empty) return null; const mesh = add(part.geometry(), mat); mesh.position.set(s.x, s.h, 0); mesh.layers.set(1); return mesh; };
       paint.turn([...frame, frame[0]], 96); const flange = R - cone;
       if (!dome && flange > 5) dark.turn([[cone + .3, -2.2], [cone + .3, -3.4], [cone + .3 + Math.min(4, flange * .35), -3.4], [cone + .3 + Math.min(4, flange * .35), -2.2]], 96);
       if (flange > 7) { const n = R < 45 ? 4 : R < 110 ? 6 : 8, r = Math.min(3.5, flange * .2), at = R - 1.2 - r; for (let k = 0; k < n; k++) { const v = TAU * (k + .5) / n; zinc.stud([at * Math.cos(v), at * Math.sin(v)], r, -3.4, -2.2); dark.stud([at * Math.cos(v), at * Math.sin(v)], r * .45, -3.45, -3.4, 6); } }
+      // A driver without a motor, a dome and a shallow one get a closed body; a cone with a motor stands in an open basket.
+      const [, end] = housing[housing.length - 1]; if (housing.every(([r]) => r > 2) && (dome || !motor)) paint.turn(motor ? housing : [...housing, [0, end]], 96);
       if (motor) {
-        const { plate, thick, wide, chamber } = motor, [rc] = neck, end = plate + thick, top = Math.max(1.5, thick * .16), low = end - Math.max(1.5, thick * .18), gap = rc + 1.8;
+        const { plate, thick, wide } = motor, [rc] = neck, end = plate + thick, top = Math.max(1.5, thick * .16), low = end - Math.max(1.5, thick * .18), gap = rc + 1.8;
         zinc.turn([[gap, plate + top], [gap, plate], [wide * .94, plate], [wide * .94, plate + top]]); dark.turn([[wide * .94, plate + top], [wide, plate + top], [wide, low], [wide * .94, low]]); zinc.turn([[wide * .94, low], [wide * .94, end], [0, end]]); zinc.turn([[0, plate - .5], [rc - 1.2, plate - .5], [rc - 1.2, low]]);
-        const can = Math.min(wide * .72, narrow(plate, chamber) - 1.5); if (chamber && can > 4) paint.turn([[can, end], [can, chamber - 2], [can - 2, chamber], [0, chamber]]);
         // Former and coil reach into the gap of the magnet, and not through the back plate at full travel.
         const deep = Math.min(plate + top + 3, low - travel - .5), copper = collect(), former = collect(), start = Math.max(dish + 1, plate - Math.max(3, travel)); if (deep > dish + 2) { former.turn([[rc, dish], [rc, deep]]); rigid(put(former, capMat)); if (deep > start + 1) { copper.turn([[rc + .2, start], [rc + 1.1, start], [rc + 1.1, deep], [rc + .2, deep]]); rigid(put(copper, copperMat)); } }
         if (!dome) {
-          // Basket: a short wall below the ring, spokes, and a ring around the motor. It bends in where the recess does.
-          const last = plate + top, broad = clamp(cone * .2, 3, 16), line = Array.from({ length: 9 }, (_, k) => { const d = last * k / 8; return [Math.min(cone * 1.03 + (wide + 1 - cone * 1.03) * k / 8, Math.sqrt(Math.max(0, (narrow(0, Math.min(last, d + last / 8)) - 1) ** 2 - broad ** 2 / 4))), d]; }), low = line[8][0], n = cone < 45 ? 4 : 6;
+          // Basket: spokes along the recess, a ring at the front, at the step between two cylinders and around the motor. Flat bars reach out furthest at their edges.
+          const last = plate + top, broad = clamp(cone * .2, 3, 16), inset = r => Math.sqrt(Math.max(0, r * r - broad ** 2 / 4)), line = housing.map(([r, d]) => [inset(r), d]), n = cone < 45 ? 4 : 6, at = d => { const k = Math.max(1, line.findIndex(p => p[1] >= d)), [p, q] = [line[k - 1], line[k]]; return p[0] + (q[0] - p[0]) * (q[1] > p[1] ? (d - p[1]) / (q[1] - p[1]) : 1); };
           if (line.every(([r]) => r > 4)) {
-            paint.turn(line.slice(0, 2)); paint.turn([[wide * .94, last - top], [low, last - top], [low, last]]); for (let k = 0; k < n; k++) paint.bar(line, broad, 1.6, (k + .5) / n);
-            // Spider: wavy cloth from the coil to a shelf in the basket; its inner edge moves with the coil.
-            const at = Math.min(dish + 1.5, plate - travel - .4), rim = Math.min(cone * .62, line[Math.floor(8 * at / last)][0] - 2, line[Math.ceil(8 * at / last)][0] - 2), waves = 6;
-            if (at > dish && rim > rc + 6) { const cloth = Array.from({ length: 49 }, (_, k) => [rc + (rim - rc) * k / 48, at + Math.min(.9, .3 * (at - dish)) * Math.sin(TAU * waves * k / 48)]); bend(lathe(cloth, clothMat, 1), cloth.map((_, k) => 1 - k / 48)); paint.turn([[rim - 1.5, at + 1], [rim + 1.5, at + 1]]); }
-            // Two terminals on a spoke's side, if the recess leaves room beside it.
-            const [r, d] = line[3], w = 2.4; if (Math.hypot(r + 3, 6.5) < narrow(d, d + 7) - .5 && d + 7 < depth) for (const side of [-1, 1]) zinc.bar([[r + 3, d], [r + 3, d + 7]], w, 1, (.5 + side * Math.min(.2, 4 * n / (TAU * r))) / n);
+            const edge = Math.min(last / 8, 3); paint.turn([line[0], [at(edge), edge]], 96); if (line.length > 2) paint.turn([housing[1], housing[2]], 96);
+            const low = Math.max(wide * .94, Math.min(at(last), at(last - top))); paint.turn([[wide * .94, last - top], [low, last - top], [low, last]]); for (let k = 0; k < n; k++) paint.bar(line, broad, 1.6, (k + .5) / n);
+            // Spider: wavy cloth from the coil to a shelf held by the spokes; its inner edge moves with the coil.
+            const deep = Math.min(dish + 1.5, plate - travel - .4), rim = Math.min(cone * .62, at(deep) - 2, at(Math.min(last, deep + 1)) - 2), waves = 6;
+            if (deep > dish && rim > rc + 6) {
+              const cloth = Array.from({ length: 49 }, (_, k) => [rc + (rim - rc) * k / 48, deep + Math.min(.9, .3 * (deep - dish)) * Math.sin(TAU * waves * k / 48)]); bend(lathe(cloth, clothMat, 1), cloth.map((_, k) => 1 - k / 48)); paint.turn([[rim - 1.5, deep + 1], [rim + 1.5, deep + 1]]);
+              for (let k = 0; k < n; k++) paint.bar([[rim, deep + 1], [at(deep + 1), deep + 1]], broad, 0, (k + .5) / n);
+            }
+            // Two terminals inside a spoke, behind the cone.
+            const d = dish + travel + 1; if (d + 7 < plate && at(d) > rim + 8) for (const side of [-1, 1]) zinc.bar([[at(d) - 4, d], [at(d) - 4, d + 7]], 2.4, 1, (.5 + side * .12) / n);
           }
         }
       }

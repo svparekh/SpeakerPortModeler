@@ -17,6 +17,7 @@ A static site with plain scripts, no build step and no server. It is published a
 | Ports | `assets/js/physics/port.js` | Lossy transmission line, flow numbers. |
 | Driver, box and port or passive radiator together | `assets/js/physics/box.js` | Frequency sweep. |
 | Sound around a free-standing box | `assets/js/physics/diffraction.js` | Boundary elements, once per box shape. |
+| Damping material | `assets/js/physics/damping.js` | Softer air and loss of wool, stuffing or foam, and where it lies. |
 | Cabinet panels | `assets/js/physics/panel.js` | Lowest bending resonances. |
 | Error figures | `assets/js/physics/uncertainty.js` | The only place with such figures, each with its source. How parts are combined. |
 | Error labels | `assets/js/view/error-label.js` | The label beside a value and what it shows on hover, focus or tap. |
@@ -26,14 +27,18 @@ A static site with plain scripts, no build step and no server. It is published a
 | Port shape | `assets/js/geometry/port-shape.js` | Radius, area, path, effective length and duct. Pure functions in millimetres, runs in Node. |
 | Imported mesh | `assets/js/geometry/mesh.js` | Distances and crossings, with a search tree over the triangles. |
 | Mesh files | `assets/js/geometry/mesh-file.js`, `assets/js/view/mesh-import.js` | Reading 3MF, OBJ, GLB and STL; closed-surface check, shells and air volume; the import dialog. The first file runs in Node. |
-| Drawn drivers | `assets/js/view/speaker-model.js` | Cone and dome drivers from the entered sizes, for display only. |
+| Drawn drivers | `assets/js/view/speaker-model.js` | Cone and dome drivers sized from the recess, cone and dome, for display only. |
+| Line and arrows of the chosen component | `assets/js/view/selection.js` | The component is drawn alone into a mask; every pixel just beside it is colored. The arrows are `TransformControls` of three.js. |
+| Order of see-through faces | `assets/js/view/draw-order.js` | For each view, by the planes of the walls and of the airflow slice. |
 | Drawn driver, sound view, airflow replay, noise, playback panel | `assets/js/view/speaker-model.js`, `sound-view.js`, `flow-replay.js`, `noise-view.js`, `panels.js` | Drawing only. Each gets the shared tools it needs from `app.js`. |
 | Page frame | `assets/js/view/workspace.js` | Toolbar buttons, tabs, panel sizes, component tree. Sizes are kept in the browser, not in builds. |
 | Undo and redo | `assets/js/history.js` | Whole-build snapshots when an edit finishes, up to 50. The mesh is held by reference. |
 | Driver simulation on the page | `assets/js/simulation.js` | Inputs, unit conversion, charts, results. No equations beyond summaries of a sweep. |
 | State, 3D model, clearances, room | `assets/js/app.js` | Works in millimetres. |
 
-The drawn driver is for display only and affects no result. Its cone, cap, surround and frame come from one outline in `drawSpeaker`, which also makes the closed solids that slices hatch: the driver as a skin in gray, and the rest of the recess in the speaker's color. Skin thickness is illustrative.
+The drawn driver is for display only and affects no result. Its cone, cap, surround and frame come from one outline in `drawSpeaker`, which also makes the closed solids that slices hatch: the driver as a skin in gray, and the rest of the recess in the speaker's color. Skin thickness is illustrative. The body stays inside the recess: the basket follows a sloped recess, and the motor fills its back.
+
+See-through faces are drawn from far to near. The flat walls decide: what lies behind a wall face as seen from the camera, then the face, then what lies in front of it. A part that passes through a wall or the airflow slice is drawn in pieces, one for each side. Inside a strongly bent port or an irregular imported enclosure this is not exact.
 
 Files in `physics/` never touch the page, run in Node, and state their inputs, assumptions and limits in their header.
 The airflow solver runs in a Web Worker. A response sweep takes about 12 ms, so it runs on the page. A free-standing box adds about 0.1 s, or up to 0.7 s for one over a metre high, when its shape or the parts' positions change. Structural FEM and room solves for larger models should move to a Web Worker,
@@ -90,6 +95,49 @@ The finite-element runs were done once and are not part of the test files. Flare
 - Free ends, 18 curves with walls of 0.05 to 0.4 bore radii: without a term the program reads low by 0.02 to 0.09 mouth radii, over the limit of 0.06 set for this check. A constant 0.05 mouth radii, coming in over the first 0.05 bore radii of width, brings all of them within 0.045. That figure is part of the error label.
 - Plain free ends keep the value for a very thin wall, 0.6133. The same solver finds 0.64, 0.65, 0.68 and 0.70 radii for walls of 0.05, 0.1, 0.2 and 0.4, so a thick plain wall tunes slightly lower than shown. This is unchanged from before and inside the ±12% on effective length.
 - The values are constants in `tests/RoundedEnds.test.cjs`; the solver itself is not part of the repository.
+
+### Several drivers
+
+Speakers with equal driver values are one kind; their number is the count, and the wiring in series is entered. Different ones are groups wired in parallel on one voltage E, one box pressure and one source resistance R. There is no crossover, and the page says so. For each kind, with Z the coil, M the moving parts and Zbox the box:
+
+- D = M + Bl² / Z, velocity v = Bl E / (s Z D) − Sd Zbox U / D, with U the flow of all cones and s the coils in series.
+- Summing N Sd v over the kinds gives U; the currents follow, and with R the voltage E.
+
+Checked against a solve in which every single driver has its own current and velocity as unknowns, sealed and ported, two cases of wiring, 15 to 900 Hz: largest difference 3 · 10⁻¹⁵. Two groups of one driver equal two of one kind.
+
+- Limits are those of the first driver to reach them. A closed box has no single resonance or Q then, so none is shown. The box losses still need a reference: the acoustic masses of all cones in parallel on their suspensions and the box.
+- The airflow solver and the sound view move every cone in step. Each gets the part of its flow that is in step with the total, negative for a cone working against it. The parts add up to the calculated flow. The drawn cones move by their full travel.
+- **Who takes part.** `inUse()` in `app.js` is the one rule: a speaker counts when it is turned on, set to drive the box, and its driver can be calculated. Graphs, air speed, airflow solver, noise and sound view all use it. A sealed back excludes driving the box. A speaker that is turned off is the same as one that was removed.
+- **Errors.** Missing or impossible values leave that speaker out: its cone stands still, its body stays. The page names it, and a solver run asks first. When no driver can be calculated, the solver does not run; the air speed table and the sound view then keep the rough estimate from full cone travel.
+- **One speaker in the graphs** is what it adds while all of them play, not the box with that speaker alone. The box is linear, so its flow U₁ gives the part U₁ / U of the box pressure, the port flow and the sound. Travel is its own; impedance is that at its own terminals, without the source resistance. With solved port losses the parts are taken at the loss of the whole flow. Checked: the parts add up to the whole in sound, port flow and cone flow, and their impedances in parallel give that of the box, within 10⁻⁶, for five boxes at four frequencies.
+
+### Damping material
+
+`physics/damping.js`. The component gives a material, its density and where it lies: a share of the box at the back, or a lining. It changes three things:
+
+- **Softer air.** Fibers hold the air at one temperature while it is squeezed slowly, so it gives way up to γ = 1.4 times more. Bulk modulus K = γP₀ / (γ − (γ − 1)T), with T the share of the free warming that is left. For fibers of constant temperature T = Θ, from 1/Θ = 1 − iX√(1 + iY) (Lafarge). The fibers warm up too, by the share S = (1 − Θ)/(F/c + 1 − Θ), with F their heat per volume and c that of the air; then T = S + Θ(1 − S). The static thermal permeability in X and Y is our own: heat flow to a fiber in its round share of the air.
+- **Loss.** A layer of thickness L with flow resistivity σ follows with tanh(g)/g of its air, g² = iωσL²/K. Layers and open air lie side by side; together they are a compliance and QA at the tuning, which `box.js` then uses at every frequency.
+- **Drag in the airflow solver**, −(σ/ρ)u in every cell of the box whose middle lies in the material, implicit in time like the wall friction, in `flow-solver.js` and `flow-gpu.js`. The box pressure is then that of the open air, so that the loss inside the material is not counted as a loss of the port. A box filled completely has no open air: there the mean of all is used, and the port loss may count some drag that QA has already.
+- **Port mouth in the material.** The solver then finds the port nearly closed, while tuning and response know nothing of it. The page says so at the tuning and at the material, for every port whose inner mouth touches a layer, and takes no loss factor from such a solution. A mouth just in front of a layer is not reported. The default share of 30% leaves the mouth of the opening design free.
+- **Place in an imported mesh.** Layers are measured from the bounds of the inner surface. A mesh without one is taken as the outside, as in the solver, and the wall thickness is taken off.
+
+A filling factor other than 1, or QA, entered by hand takes the place of the calculated one in tuning and response. The airflow solver keeps the drag of the material and the entered filling factor; an entered QA changes its result only through the cone and port flow of the response. The tuning depends on the softness and the softness on the tuning; both halves of the program repeat this with the same function.
+
+| Check | Result |
+|---|---|
+| Flow resistivity against published samples | Polyester within 20%, seven samples; foam within 20%, three. Wool is the mean of its samples |
+| Thermal permeability against six felts, one fiber radius for each kind | Within 18% |
+| Thermal length of foam from a 24 µm fiber, three densities | Within 5% |
+| Softness against a ring-by-ring solution of the heat equation, 10 to 400 Hz | Within 0.03 |
+| Limits | Slow: by hand from the heat capacities. Fast: unchanged air. Dense fine fibers: γ |
+| Solver: steady flow through material against Darcy's law | Within 1% |
+| Solver: closed box with a layer against the line formula | Lost part 3.3% high at four cells across the layer, 1.2% at eight |
+| Graphics card (Radeon RX 5700 XT) against the reference, four cases | At most 8 · 10⁻⁵ |
+| No material | Results identical to before |
+
+The first version used σL/(3A) for the drag. The solver gave 15% less loss for a thick, dense layer and was right.
+
+Left out: movement of the material, which matters for loose stuffing at low frequencies; unevenness; heat loss in the airflow solver, which has only the softer air and the drag; damping of standing waves in the box. Nothing was compared with a measured box, so the softening and the loss are marked as estimated, and tuning, response and port length carry the label Estimated. Values with no model error of their own keep their label, such as "Inputs only".
 
 ### Error labels
 
@@ -236,7 +284,7 @@ Requested scope that does **not** exist yet:
 2. Driver: measured response import; moving mass from an added-mass or test-box impedance curve; coil heating and power compression; nonlinear Bl(x), Cms(x), Le(x)
    from measured curves only; driver body volume and frame geometry; mixed drivers.
 3. Enclosures: bandpass and other multi-chamber boxes; isobaric; transmission lines; open baffle; itemised volume accounting
-   with bracing and crossover; damping materials.
+   with bracing and crossover.
 4. Ports: elliptical and imported shapes; ports folded more than once; entrance and exit loss without a flow calculation, once a published model has been
    checked; charts along the port; port-to-brace checks; comparison of port designs.
 5. Cabinet structure: only the lowest resonance of plain panels exists. Forced vibration, sound from panels, cutouts, plywood stiffness by direction,

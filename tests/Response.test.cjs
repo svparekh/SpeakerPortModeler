@@ -26,11 +26,23 @@ test('driver entries accept units, reject bad input and keep the last value', ()
   const fs = field('Resonance Fs (Hz)'); fs.value = '40'; fs.onchange(); assert.equal(a.state.simulation.driver.fs, 40); fs.value = '-3'; fs.onchange(); assert.equal(a.state.simulation.driver.fs, 40);
   fs.value = ''; fs.onchange(); assert.equal(a.state.simulation.driver.fs, null);
 });
+/* A build file as it was when there was one driver for all speakers. */
+const older = text => { const file = JSON.parse(text); for (const s of file.state.speakers) { delete s.driver; delete s.sealed; } return file; };
+test('the one driver of an older build goes to the speakers that drive the box, with the same results', () => {
+  const a = makeApp(); Object.assign(a.state.simulation.driver, a.SPM.simulation.example); const all = b => JSON.stringify([b.response.last.sum, b.response.last.result.rows.map(r => [r.spl, r.excursionPeak, r.flows]), b.calculate(), b.flowProblem(10)]);
+  Object.assign(a.state.speakers[1], { active: true, driver: { ...a.state.speakers[0].driver } }); a.refresh(); const before = all(a), b = makeApp(); b.importBuild(JSON.stringify(older(a.exportBuild()))); assert.equal(all(b), before);
+  for (const s of b.state.speakers) assert.equal(s.driver.sd, 85); assert.notEqual(b.state.speakers[0].driver, b.state.speakers[1].driver);
+  // Those that do not drive it keep the cone and excursion they had; without any that does, the driver stays with the first and there is no response.
+  a.state.speakers[1].active = false; a.refresh(); b.importBuild(JSON.stringify(older(a.exportBuild()))); assert.equal(b.state.speakers[1].driver.sd, null); assert.equal(b.state.speakers[1].cone, 67); assert.ok(b.state.speakers.every(s => !s.sealed));
+  a.state.speakers[0].active = false; a.refresh(); b.importBuild(JSON.stringify(older(a.exportBuild()))); assert.ok(b.response.last === null); assert.equal(b.state.speakers[0].driver.sd, 85);
+  const none = older(a.exportBuild()); none.state.speakers = []; none.selected = 'Port'; b.importBuild(JSON.stringify(none)); assert.equal(b.state.simulation.driver.sd, 85); assert.ok(b.response.last === null);
+  const odd = JSON.parse(a.exportBuild()); Object.assign(odd.state.speakers[0], { active: true, sealed: true }); assert.throws(() => b.importBuild(JSON.stringify(odd)), /sealed back/);
+});
 test('builds keep the driver, and older or damaged files are handled', () => {
   const a = makeApp(), d = a.state.simulation.driver; Object.assign(d, { fs: 31.5, model: 'Test', vas: 40 }); a.state.simulation.qa = 80; const text = a.exportBuild();
   d.fs = 99; a.state.simulation.qa = null; a.importBuild(text); assert.equal(a.state.simulation.driver.fs, 31.5); assert.equal(a.state.simulation.driver.re, null); assert.equal(a.state.simulation.qa, 80);
-  const old = JSON.parse(text); delete old.state.simulation; a.importBuild(JSON.stringify(old)); assert.equal(a.state.simulation.driver.fs, null); assert.equal(a.state.simulation.voltage, 2.83);
-  const partial = JSON.parse(text); delete partial.state.simulation.driver.pe; delete partial.state.simulation.air; a.importBuild(JSON.stringify(partial)); assert.equal(a.state.simulation.driver.pe, null); assert.equal(a.state.simulation.air.temperature, 20);
+  const old = older(text); delete old.state.simulation; a.importBuild(JSON.stringify(old)); assert.equal(a.state.simulation.driver.fs, null); assert.equal(a.state.simulation.voltage, 2.83);
+  const partial = older(text); delete partial.state.simulation.driver.pe; delete partial.state.simulation.air; a.importBuild(JSON.stringify(partial)); assert.equal(a.state.simulation.driver.pe, null); assert.equal(a.state.simulation.air.temperature, 20);
   for (const [key, value] of [['voltage', 0], ['kind', 'Horn'], ['driver', null], ['qa', 'x']]) { const bad = JSON.parse(text); bad.state.simulation[key] = value; assert.throws(() => a.importBuild(JSON.stringify(bad)), /simulation/); }
   assert.equal(a.state.simulation.air.temperature, 20);
 });
@@ -54,9 +66,9 @@ test('a passive radiator box asks for its values, then shows its travel in the c
   for (const kind of ['Sealed', 'Infinite baffle', 'Ported']) { s.kind = kind; a.response.update(); const lines = toCSV(a.response.last.result, ['Port']).trim().split('\r\n').map(r => r.split(',').length); assert.ok(lines.every(n => n === lines[0]), kind); }
   const old = JSON.parse(a.exportBuild()); delete old.state.simulation.radiator; delete old.state.simulation.panel; a.importBuild(JSON.stringify(old)); assert.equal(a.state.simulation.radiator.fs, null); assert.equal(a.state.simulation.panel.modulus, null);
 });
-test('the mark on a required value goes away once a value that replaces it is entered', () => {
+test('required values keep their asterisk, also once a value is entered', () => {
   const a = makeApp(); const row = label => a.document.getElementById('simDriver').children.find(r => r.children?.[0]?.textContent === label), mark = label => row(label).children[0].children[0].textContent;
-  assert.equal(mark('Equivalent volume Vas (L)'), 'required'); const mms = row('Moving mass Mms (g)').children[1]; mms.value = '20'; mms.onchange(); assert.equal(mark('Equivalent volume Vas (L)'), ''); assert.equal(mark('Moving mass Mms (g)'), ''); assert.equal(mark('Resonance Fs (Hz)'), 'required');
+  const all = () => { for (const label of ['Resonance Fs (Hz)', 'DC resistance Re (Ω)', 'Mechanical Qms', 'Electrical Qes', 'Cone area Sd (cm²)', 'Moving mass Mms (g)', 'Equivalent volume Vas (L)']) assert.equal(mark(label), '*', label); }; all(); const mms = row('Moving mass Mms (g)').children[1]; mms.value = '20'; mms.onchange(); all(); assert.equal(row('Rated power Pe (W)').children[0].children.length, 0);
 });
 test('panel resonances need entered material values and rise with bracing', () => {
   const a = makeApp(); const out = () => textOf(a.document.getElementById('simPanelOut')), t = a.state.simulation.panel; assert.match(out(), /Still needed: elastic modulus, density, Poisson/);
@@ -70,11 +82,42 @@ test('an impedance file fills the driver, and a bad file changes nothing', () =>
   a.document.getElementById('simExample').onclick(); assert.equal(fit.hidden, true);
 });
 test('drivers are saved in the browser, loaded, replaced, removed and exchanged as files', () => {
-  const a = makeApp(); const p = a.document.getElementById('simDriver'), d = a.state.simulation.driver, list = () => p.children[1].children[1], names = () => list().children.map(o => o.textContent), pick = n => { const e = list(); e.value = String(names().indexOf(n) - 1); e.onchange(); };
+  const a = makeApp(); const p = a.document.getElementById('simDriver'), d = a.state.simulation.driver, list = () => p.children[1].children[1], names = () => list().children.map(o => o.textContent), pick = n => { const e = list(); e.value = n === 'Custom' ? 'custom' : String(names().indexOf(n)); e.onchange(); };
   pick('Dayton Audio RS100-4'); assert.equal(d.fs, 84.79); assert.ok(a.response.last.sum.f3 > 30 && a.response.last.sum.f3 < 60); assert.ok(a.response.last.result.system.driver.checks.every(c => c.level === 'ok'));
   Object.assign(d, { maker: 'Me', model: 'One', fs: 40 }); findButton(p, 'Save to library').onclick(); d.fs = 41; findButton(p, 'Save to library').onclick(); assert.equal(names().filter(n => n === 'Me One').length, 1);
   findButton(p, 'Clear driver').onclick(); assert.equal(d.fs, null); pick('Me One'); assert.equal(d.fs, 41); a.response.importDriver('d.json', JSON.stringify({ format: 'speaker-driver', version: 1, driver: { ...d, fs: 33 } })); assert.equal(d.fs, 33);
-  findButton(p, 'Remove from library').onclick(); assert.ok(!names().includes('Me One')); a.stored.set('drivers', '[{"fs":"x"},5]'); a.response.buildInputs(); assert.equal(names().length, 3);
+  findButton(p, 'Remove from library').onclick(); assert.ok(!names().includes('Me One')); a.stored.set('drivers', '[{"fs":"x"},5]'); a.response.buildInputs(); assert.equal(names().length, 5);
+});
+test('the page opens with the W5-1138SMF and the RST28A-4', () => {
+  const a = makeApp({ asOpened: true }), { w5, rst28 } = a.SPM.simulation, [woofer, tweeter] = a.state.speakers, d = a.state.simulation.driver, $ = id => a.document.getElementById(id), list = $('simDriver').children[1].children[1];
+  assert.deepEqual([woofer.name, tweeter.name], ['Tang Band W5-1138SMF', 'Dayton Audio RST28A-4']); assert.equal(list.children[+list.value].textContent, woofer.name); assert.equal(a.geometryError(), '');
+  for (const k of Object.keys(w5)) assert.equal(d[k], w5[k], k); near(woofer.cone, 109.4, .01); near(tweeter.cone, 28.99, .01); assert.equal(woofer.exc, 9.25);
+  assert.ok(a.response.last); assert.ok(a.response.last.result.system.driver.checks.every(c => c.level !== 'bad')); near(a.response.last.result.system.driver.bl, Math.sqrt(2 * Math.PI * 45 * .02881 * 3.4 / .57), 1e-9);
+  // The tweeter's maker publishes no mass or volume, so it asks for one instead of guessing.
+  list.value = '1'; list.onchange(); assert.equal(d.fs, rst28.fs); assert.equal(a.response.last, null); assert.match($('simEmptyText').textContent, /moving mass or equivalent volume/);
+});
+test('the library shows Custom for edited and for empty values', () => {
+  const a = makeApp({ asOpened: true }), p = a.document.getElementById('simDriver'), d = a.state.simulation.driver, list = () => p.children[1].children[1], entry = label => p.children.find(r => r.children?.[0]?.textContent === label).children[1], type = (label, v) => { const e = entry(label); e.value = v; e.onchange(); };
+  assert.equal(list().value, '0'); type('Resonance Fs (Hz)', '50'); assert.equal(list().value, 'custom'); type('Resonance Fs (Hz)', '45'); assert.equal(list().value, '0'); type('Model', 'Mine'); assert.equal(list().value, 'custom');
+  list().value = '2'; list().onchange(); assert.equal(d.fs, 84.79); assert.equal(list().value, '2'); list().value = 'custom'; list().onchange(); assert.equal(list().value, 'custom'); assert.ok(['fs', 're', 'sd', 'mms', 'vas', 'xmax'].every(k => d[k] === null)); assert.equal(d.maker + d.model, '');
+  a.importBuild(makeApp({ asOpened: true }).exportBuild()); assert.equal(p.children[1].children[1].value, '0');
+});
+test('each speaker has its own driver, chosen under Components or Physics', () => {
+  const a = makeApp({ asOpened: true }), $ = id => a.document.getElementById(id), s = a.state.speakers, find = (box, label) => box.children.find(r => r.children?.[0]?.textContent === label)?.children.at(-1), card = i => $('speakers').children[i], type = (e, v) => { e.value = v; e.onchange(); }, sd = () => find($('simDriver'), 'Cone area Sd (cm²)'), who = () => $('simSpeaker').children[0].children[1], library = () => $('simDriver').children[1].children[1];
+  for (const gone of ['Cone diameter (mm)', 'Cone area (cm²)', 'Excursion peak (mm)']) assert.equal(find(card(0), gone), undefined);
+  assert.equal(who().value, '0'); assert.equal(sd().value, '94'); type(sd(), '80'); type(find($('simDriver'), 'Linear excursion Xmax, one way (mm)'), '6'); assert.equal(s[0].driver.sd, 80); near(s[0].cone, 2 * Math.sqrt(80 / Math.PI) * 10, 1e-9); assert.equal(s[0].exc, 6); assert.equal(a.state.simulation.driver, s[0].driver);
+  // The other speaker, chosen under Physics: its values are its own.
+  const woofer = JSON.stringify(s[0]); type(who(), '1'); assert.equal(sd().value, '6.6'); type(sd(), '7'); assert.equal(JSON.stringify(s[0]), woofer); near(s[1].cone, 20 * Math.sqrt(7 / Math.PI), 1e-9); assert.equal(s[1].driver.sd, 7);
+  // Type and library are the same in both places.
+  type(find(card(1), 'Type'), 'Midrange'); assert.equal(find($('simDriver'), 'Type').value, 'Midrange'); type(find(card(1), 'Driver library'), '2'); assert.equal(s[1].driver.model, 'RS100-4'); assert.equal(s[1].name, 'Dayton Audio RS100-4'); assert.equal(library().value, '2'); assert.equal(s[1].exc, 4);
+  // Clearing a driver keeps the last known size.
+  type(library(), 'custom'); assert.equal(s[1].driver.sd, null); near(a.coneParts && s[1].cone, 20 * Math.sqrt(35.26 / Math.PI), 1e-9); assert.equal(s[1].exc, 4); assert.equal(JSON.stringify(s[0]), woofer);
+});
+test('a speaker with a sealed back cannot be set to drive the box', () => {
+  const a = makeApp({ asOpened: true }), $ = id => a.document.getElementById(id), s = a.state.speakers, card = i => $('speakers').children[i], box = (i, label) => card(i).children.find(r => r.children?.[1]?.textContent === label).children[0], set = (i, label, on) => { const e = box(i, label); e.checked = on; e.onchange(); };
+  assert.deepEqual([s[0].active, s[0].sealed, s[1].active, s[1].sealed], [true, false, false, true]); assert.doesNotMatch(textOf(card(0)) + textOf(card(1)), /still cone/); assert.match(textOf($('velocity')), /Driven by Tang Band W5-1138SMF\./);
+  set(1, 'Sealed back', false); assert.match(textOf(card(1)), /still cone/); const { volume } = a.calculate(), { spec } = a.flowProblem(10); set(1, 'Sealed back', true); assert.equal(a.calculate().volume, volume); assert.equal(JSON.stringify(a.flowProblem(10).spec.recesses), JSON.stringify(spec.recesses)); assert.equal(spec.recesses.length, 2); assert.equal(a.flowProblem(10).spec.cones.length, 1);
+  assert.equal(box(1, 'Drives the box').disabled, true); assert.equal(box(0, 'Drives the box').disabled, false); set(1, 'Sealed back', false); assert.equal(box(1, 'Drives the box').disabled, false); set(1, 'Drives the box', true); set(1, 'Sealed back', true); assert.equal(s[1].active, false); set(0, 'Drives the box', false); assert.match(textOf($('velocity')), /No speaker drives the box/);
 });
 test('a free-standing speaker uses the modelled box, and older files stay in a large wall', () => {
   const a = makeApp(); const $ = id => a.document.getElementById(id), s = a.state.simulation; $('simExample').onclick(); const wall = a.response.last.result.rows, f3 = a.response.last.sum.f3; assert.equal(s.space, 'In a large wall');
